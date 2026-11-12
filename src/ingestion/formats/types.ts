@@ -1,6 +1,4 @@
-import type { Readable } from 'node:stream';
-
-/** One source line in canonical form (docs/formats.md). Amounts are minor units. */
+// One source line in canonical form (docs/formats.md). Amounts are in minor units.
 export interface CanonicalRow {
   rowNumber: number;
   naturalKey: string;
@@ -23,14 +21,20 @@ export interface RowError {
 }
 
 export type RowErrorReason =
-  'missing_field' | 'invalid_amount' | 'arithmetic_mismatch' | 'invalid_date' | 'conflicting_duplicate';
+  | 'missing_field'
+  | 'invalid_field'
+  | 'invalid_amount'
+  | 'arithmetic_mismatch'
+  | 'invalid_date'
+  | 'unsupported_type'
+  | 'conflicting_duplicate';
 
 export type ParseResult =
   { kind: 'row'; row: CanonicalRow } | { kind: 'error'; error: RowError } | { kind: 'skip' };
 
-export type Parser = (input: Readable) => AsyncGenerator<ParseResult>;
+export type Parser = (path: string) => AsyncGenerator<ParseResult>;
 
-/** The whole file is unusable (bad header, broken CSV). Retrying cannot help. */
+// The whole file is unusable (bad header, broken CSV, not a real xlsx). Retrying won't help.
 export class FileFormatError extends Error {
   override readonly name = 'FileFormatError';
 }

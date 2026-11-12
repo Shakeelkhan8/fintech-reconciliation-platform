@@ -15,3 +15,23 @@ export function parseDmy(input: string): string | null {
   }
   return `${yyyy}-${mm}-${dd}`;
 }
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const UTC_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/;
+
+/** Strict YYYY-MM-DD; rejects impossible dates. */
+export function parseIsoDate(input: string): string | null {
+  const value = input.trim();
+  if (!ISO_DATE.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value) ? value : null;
+}
+
+/** "2026-11-10T19:30:00Z" -> the business date in Asia/Karachi (UTC+5): "2026-11-11". */
+export function karachiDateOf(input: string): string | null {
+  const value = input.trim();
+  if (!UTC_TIMESTAMP.test(value)) return null;
+  const time = Date.parse(value);
+  if (Number.isNaN(time)) return null;
+  return new Date(time + 5 * 3_600_000).toISOString().slice(0, 10);
+}

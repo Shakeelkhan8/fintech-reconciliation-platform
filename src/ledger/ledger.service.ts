@@ -5,8 +5,7 @@ import { PrismaService } from '../core/prisma.service.js';
 export type Side = 'debit' | 'credit';
 
 export interface Posting {
-  /** Derived from domain ids (e.g. `match:<externalId>`), so a retry posts nothing new. */
-  idempotencyKey: string;
+  idempotencyKey: string; // e.g. match:<lineId>
   kind: string;
   occurredAt: Date;
   entries: { account: string; side: Side; amountMinor: bigint }[];
@@ -20,20 +19,12 @@ export interface TenantRef {
 /** Accounts are created on first use; the prefix decides the normal side. */
 const normalSide = (code: string): Side => (code.startsWith('sales:') ? 'credit' : 'debit');
 
-/**
- * The only writer of ledger rows. Postgres enforces the invariants (zero-sum per
- * currency at COMMIT, append-only, entry currency = account currency); the checks here
- * fail earlier with a clearer message for what is a programming error.
- */
+/** The only writer of ledger rows. Postgres enforces the rules; the checks here just fail earlier. */
 @Injectable()
 export class LedgerService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /**
-   * Posts inside the caller's transaction, so a posting commits or rolls back with the
-   * domain write it belongs to. Returns idempotency key -> ledger transaction id for
-   * every posting, including ones that already existed.
-   */
+  /** Runs in the caller's transaction. Returns idempotency key -> ledger transaction id, new or existing. */
   async postMany(
     tx: Prisma.TransactionClient,
     tenant: TenantRef,

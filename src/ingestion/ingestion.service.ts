@@ -24,19 +24,12 @@ export class IngestionService implements OnModuleInit {
     @InjectQueue(INGESTION_QUEUE) private readonly queue: Queue<IngestJobData>,
   ) {}
 
-  /**
-   * Fail startup if the queue cannot be used. Without this, a missing Redis client (BullMQ 6
-   * makes ioredis an optional peer) still logged "successfully started".
-   */
+  // Fail startup if the queue is unusable (e.g. ioredis missing) instead of running half-broken.
   async onModuleInit(): Promise<void> {
     await this.queue.waitUntilReady();
   }
 
-  /**
-   * Idempotent on (tenant, source, file sha256): the same bytes uploaded again return the
-   * existing ingestion and enqueue nothing new. The DB unique constraint decides, so two
-   * concurrent uploads of one file still produce exactly one ingestion.
-   */
+  /** The same bytes again return the existing ingestion; the unique key settles concurrent uploads. */
   async register(
     tenantId: string,
     source: IngestionSource,
@@ -61,8 +54,7 @@ export class IngestionService implements OnModuleInit {
       where: { tenantId_source_fileSha256: { tenantId, source, fileSha256 } },
       select: { id: true, status: true },
     });
-    // Heals an enqueue lost between the INSERT commit and queue.add (process crash, Redis
-    // down). The job id makes this a no-op when the job already exists.
+    // Re-enqueue in case the first enqueue was lost; the job id makes it a no-op otherwise.
     if (existing.status === 'received') await this.enqueue(existing.id);
     return { id: existing.id, status: existing.status, duplicate: true };
   }
@@ -98,12 +90,7 @@ export class IngestionService implements OnModuleInit {
     await this.queue.add('ingest', { fileId }, { jobId: ingestJobId(fileId) });
   }
 
-  /**
-   * Atomic create-if-absent: link() fails with EEXIST instead of replacing, so concurrent
-   * uploads of the same bytes cannot race (a check-then-rename did, and returned 500 on
-   * Windows). The path is content-addressed, so an existing file already has these bytes.
-   * The caller deletes the temp file.
-   */
+  /** link() fails with EEXIST instead of overwriting, so concurrent uploads can't race. */
   private async storeOnce(tmpPath: string, finalPath: string): Promise<void> {
     await mkdir(dirname(finalPath), { recursive: true });
     try {

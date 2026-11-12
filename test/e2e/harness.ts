@@ -80,12 +80,18 @@ export async function createTenant(prisma: PrismaService, name = 'Tenant') {
   return { tenantId: tenant.id, apiKey, auth: `Bearer ${apiKey}` };
 }
 
-export function upload(app: INestApplication, auth: string, csv: string | Buffer, source = 'courier_a') {
+export function upload(
+  app: INestApplication,
+  auth: string,
+  content: string | Buffer,
+  source = 'courier_a',
+  filename = 'remittance.csv',
+) {
   return request(app.getHttpServer())
     .post('/v1/ingestions')
     .set('Authorization', auth)
     .field('source', source)
-    .attach('file', Buffer.from(csv), 'remittance.csv');
+    .attach('file', Buffer.from(content), filename);
 }
 
 /** Polls until the worker leaves received/parsing; fails loudly on timeout. */

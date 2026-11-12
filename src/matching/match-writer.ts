@@ -16,25 +16,16 @@ export interface LineForMatch {
   value_date: string;
 }
 
-/** Shared by the automatic matcher (pass 1, 2) and manual resolution (pass 0). */
-export type MatchPass = 0 | 1 | 2;
+export type MatchPass = 0 | 1 | 2; // 0 = manual
 
 export const SYSTEM_ACTOR = 'system:matcher';
 
-/**
- * The only code that applies a line to an expected payment or opens an exception, so an
- * automatic match and a human resolution produce exactly the same rows and postings.
- * Callers hold the row locks; this runs inside their transaction.
- */
+/** Used by both the matcher and manual resolution, inside the caller's transaction and locks. */
 @Injectable()
 export class MatchWriter {
   constructor(private readonly ledger: LedgerService) {}
 
-  /**
-   * Posts Dr bank (net) + Dr fees (fee) [+ Dr writeoff:short_remittance (shortfall)]
-   * = Cr receivable (gross + shortfall), clearing the payment's receivable to zero.
-   * Returns the ledger transaction id.
-   */
+  /** Dr bank + Dr fees [+ Dr write-off] = Cr receivable. Returns the ledger transaction id. */
   async apply(
     tx: Tx,
     tenant: TenantRef,
@@ -73,10 +64,7 @@ export class MatchWriter {
     return ledgerTxId;
   }
 
-  /**
-   * Opens an exception for a line and records the 'opened' event. A re-run never
-   * duplicates it: at most one unresolved exception per (type, line) is a DB constraint.
-   */
+  /** A DB constraint allows one unresolved exception per (type, line), so re-runs never duplicate it. */
   async openException(
     tx: Tx,
     tenant: TenantRef,

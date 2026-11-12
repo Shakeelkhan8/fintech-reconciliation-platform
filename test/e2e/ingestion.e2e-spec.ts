@@ -15,6 +15,8 @@ import {
 } from './harness.js';
 
 const SAMPLE = await readFile('fixtures/formats/courier_a/sample.csv');
+const COURIER_B = await readFile('fixtures/formats/courier_b/sample.xlsx');
+const PSP_X = await readFile('fixtures/formats/psp_x/sample.csv');
 
 let t: TestApp;
 beforeAll(async () => {
@@ -284,7 +286,6 @@ describe('auth, tenant isolation and input limits', () => {
     const { tenantId, auth } = await createTenant(t.prisma);
     const http = request(t.app.getHttpServer());
 
-    expect((await upload(t.app, auth, SAMPLE, 'courier_b')).status).toBe(400);
     expect((await upload(t.app, auth, SAMPLE, 'nope')).status).toBe(400);
     expect(
       (await http.post('/v1/ingestions').set('Authorization', auth).field('source', 'courier_a')).status,
@@ -345,5 +346,66 @@ describe('full flow through the queues', () => {
     // Net 3241.20 + 1026.00 + 1826.00 to the bank; fees 208.80 + 174.00 + 174.00. Together: gross 6650.00.
     expect((await http.balance('bank')).body.balance).toBe('6093.20');
     expect((await http.balance('fees:courier_a')).body.balance).toBe('556.80');
+  });
+});
+
+describe('courier_b and psp_x', () => {
+  it('ingests the courier_b workbook: 4 rows stored (one return), 3 rejected', async () => {
+    const { auth } = await createTenant(t.prisma);
+    const res = await upload(t.app, auth, COURIER_B, 'courier_b', 'payout.xlsx');
+    expect(res.status).toBe(202);
+
+    const file = await waitForStatus(t.app, auth, res.body.id);
+
+    expect(file).toMatchObject({
+      status: 'parsed',
+      rowsTotal: 7,
+      rowsInserted: 4,
+      rowsRejected: 3,
+      rowsSkipped: 0,
+    });
+  });
+
+  it('marks a courier_b upload that is not a real xlsx as failed', async () => {
+    const { auth } = await createTenant(t.prisma);
+    const res = await upload(t.app, auth, 'not a zip file', 'courier_b', 'payout.xlsx');
+
+    const file = await waitForStatus(t.app, auth, res.body.id);
+
+    expect(file.status).toBe('failed');
+    expect(file.error).toMatch(/not a valid xlsx/);
+  });
+
+  it('ingests psp_x and matches a card charge: receivable clears, fee and card sales posted', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const http = api(t.app, auth);
+    const res = await upload(t.app, auth, PSP_X, 'psp_x');
+    const file = await waitForStatus(t.app, auth, res.body.id);
+    expect(file).toMatchObject({
+      status: 'parsed',
+      rowsTotal: 5,
+      rowsInserted: 2,
+      rowsRejected: 3,
+      rowsSkipped: 1,
+    });
+
+    await http.expected([
+      {
+        order_ref: 'ORD-55900',
+        counterparty: 'psp_x',
+        amount: '5000.00',
+        currency: 'PKR',
+        expected_date: '2026-11-10',
+      },
+    ]);
+    const deadline = Date.now() + 20_000;
+    while ((await t.prisma.match.count({ where: { tenantId } })) < 1) {
+      if (Date.now() > deadline) throw new Error('worker did not match the charge in time');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    expect((await http.balance('receivable:psp_x')).body.balance).toBe('0.00');
+    expect((await http.balance('fees:psp_x')).body.balance).toBe('145.00');
+    expect((await http.balance('sales:card')).body.balance).toBe('-5000.00');
   });
 });

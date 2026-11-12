@@ -48,12 +48,8 @@ interface LockedPayment {
 }
 
 /**
- * Human decisions on exceptions. Every change is one DB transaction that locks
- * exception -> line -> payment in that order and writes an append-only event. The
- * matcher never claims lines in 'exception' status, so the two cannot deadlock.
- *
- * Idempotent: repeating a resolution that is already in place returns the current state;
- * a different resolution for a resolved exception is a 409.
+ * Locks exception -> line -> payment in that order. The matcher never claims lines in
+ * 'exception' status, so the two can't deadlock. Repeating a resolution is a no-op.
  */
 @Injectable()
 export class ExceptionsService {
@@ -216,8 +212,9 @@ export class ExceptionsService {
   }
 
   private async lockLine(tx: Tx, tenantId: string, exc: LockedException): Promise<LockedLine> {
-    if (!exc.external_transaction_id)
+    if (!exc.external_transaction_id) {
       throw new UnprocessableEntityException('exception has no remittance line');
+    }
     const [line] = await tx.$queryRaw<LockedLine[]>`
       SELECT id, status, counterparty, currency, gross_minor, fee_minor, net_minor, value_date::text AS value_date
       FROM external_transactions
@@ -229,7 +226,7 @@ export class ExceptionsService {
     return line;
   }
 
-  /** Waits for a concurrent matcher or resolver, then re-checks the payment is still open. */
+  /** Waits for any concurrent writer, then checks the payment is still open. */
   private async lockOpenPayment(tx: Tx, tenantId: string, paymentId: string, line: LockedLine) {
     const [payment] = await tx.$queryRaw<LockedPayment[]>`
       SELECT id, status, counterparty, currency, amount_minor FROM expected_payments

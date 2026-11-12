@@ -1,6 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { UnrecoverableError } from 'bullmq';
-import { createReadStream } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { APP_CONFIG, type AppConfig } from '../core/config.js';
 import { PrismaService } from '../core/prisma.service.js';
@@ -17,12 +16,8 @@ interface FileRef {
 }
 
 /**
- * Parses one stored file into external_transactions.
- *
- * Safe under at-least-once delivery: a retry, a concurrent duplicate job or a crash
- * halfway re-runs the same inserts, which conflict on (tenant_id, source, natural_key)
- * and are skipped. Counts are derived from the DB at the end, never accumulated, so a
- * re-run reports the same numbers.
+ * Parses a stored file into external_transactions. Safe to re-run after a retry or a
+ * crash: inserts skip existing keys and the counts are recomputed from the DB.
  */
 @Injectable()
 export class IngestionRunner {
@@ -60,7 +55,7 @@ export class IngestionRunner {
     const rows: CanonicalRow[] = [];
     const errors: RowError[] = [];
     try {
-      for await (const result of parser(createReadStream(path))) {
+      for await (const result of parser(path)) {
         if (result.kind === 'skip') {
           skipped++;
           continue;
@@ -109,8 +104,7 @@ export class IngestionRunner {
                    net_minor, currency, value_date, raw)
             ON CONFLICT (tenant_id, source, natural_key) DO NOTHING`;
 
-          // A row whose key is already stored with different content is never applied:
-          // the first version stays and this row is reported (docs/DESIGN.md §4).
+          // Same key with different content: keep the first version and report this row.
           const stored = await tx.$queryRaw<{ natural_key: string; row_sha256: string }[]>`
             SELECT natural_key, row_sha256 FROM external_transactions
             WHERE tenant_id = ${file.tenantId}::uuid
