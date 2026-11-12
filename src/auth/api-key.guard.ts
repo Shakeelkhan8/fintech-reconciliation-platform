@@ -12,6 +12,8 @@ import { sha256 } from '../core/hash.js';
 export interface TenantContext {
   id: string;
   currency: string;
+  /** The key that made this request; recorded in the audit trail. */
+  apiKeyId: string;
 }
 
 type TenantRequest = Request & { tenant?: TenantContext };
@@ -34,11 +36,11 @@ export class ApiKeyGuard implements CanActivate {
 
     const key = await this.prisma.apiKey.findUnique({
       where: { keySha256: sha256(match[1]) },
-      select: { revokedAt: true, tenant: { select: { id: true, currency: true } } },
+      select: { id: true, revokedAt: true, tenant: { select: { id: true, currency: true } } },
     });
     if (!key || key.revokedAt) throw new UnauthorizedException();
 
-    req.tenant = key.tenant;
+    req.tenant = { ...key.tenant, apiKeyId: key.id };
     return true;
   }
 }

@@ -4,15 +4,15 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: milestone 2 (matching slice).** Implemented so far:
+**Status: milestone 3 (exception resolution).** Implemented so far:
 
 - Upload of `courier_a` CSV files, with idempotent ingestion at the file level and the row level.
 - An expected payments API.
 - A conservative two-pass matcher. Pass 1 matches on reference + amount. Pass 2 matches on amount + date window, for lines without a reference, and only when exactly one candidate exists.
 - A double-entry ledger whose zero-sum and append-only rules are enforced by Postgres.
-- An exceptions list for everything the matcher refuses to guess.
+- An exception queue: list, assign, and resolve (`manual_match`, `accept_short` with a write-off, `dismiss`). Every change is recorded in an append-only audit trail.
 
-Exception resolution and the other input formats are not built yet.
+The other input formats are not built yet.
 
 All input formats are **synthetic**, invented for this project.
 

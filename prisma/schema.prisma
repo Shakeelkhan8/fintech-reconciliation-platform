@@ -35,6 +35,7 @@ enum ExternalTxStatus {
   unmatched
   matched
   exception
+  dismissed
 
   @@map("external_tx_status")
 }
@@ -65,6 +66,22 @@ enum ExceptionStatus {
   @@map("exception_status")
 }
 
+enum ExceptionResolution {
+  manual_match
+  accept_short
+  dismiss
+
+  @@map("exception_resolution")
+}
+
+enum ExceptionAction {
+  opened
+  assigned
+  resolved
+
+  @@map("exception_action")
+}
+
 enum LedgerSide {
   debit
   credit
@@ -88,6 +105,7 @@ model Tenant {
   expectedPayments     ExpectedPayment[]
   matches              Match[]
   exceptions           ReconException[]
+  exceptionEvents      ExceptionEvent[]
 
   @@map("tenants")
 }
@@ -99,7 +117,8 @@ model ApiKey {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  exceptionEvents ExceptionEvent[]
 
   @@index([tenantId])
   @@map("api_keys")
@@ -167,8 +186,8 @@ model ExternalTransaction {
   raw           Json
   createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  file       IngestionFile     @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  file       IngestionFile    @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   match      Match?
   exceptions ReconException[]
 
@@ -279,24 +298,49 @@ model Match {
 
 /// "Exception" collides with the JS global, hence the model name.
 model ReconException {
-  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId              String          @map("tenant_id") @db.Uuid
+  id                    String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String               @map("tenant_id") @db.Uuid
   type                  ExceptionType
-  status                ExceptionStatus @default(open)
-  externalTransactionId String?         @map("external_transaction_id") @db.Uuid
-  expectedPaymentId     String?         @map("expected_payment_id") @db.Uuid
+  status                ExceptionStatus      @default(open)
+  externalTransactionId String?              @map("external_transaction_id") @db.Uuid
+  expectedPaymentId     String?              @map("expected_payment_id") @db.Uuid
   details               Json
   assignee              String?
-  resolution            String?
-  resolvedAt            DateTime?       @map("resolved_at") @db.Timestamptz(6)
+  resolution            ExceptionResolution?
+  resolutionNote        String?              @map("resolution_note")
+  resolvedAt            DateTime?            @map("resolved_at") @db.Timestamptz(6)
   /// Millisecond precision on purpose: the list cursor round-trips it through a JS Date.
-  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt             DateTime        @default(now()) @map("updated_at") @db.Timestamptz(6)
+  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime             @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   externalTransaction ExternalTransaction? @relation(fields: [tenantId, externalTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   expectedPayment     ExpectedPayment?     @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  events              ExceptionEvent[]
 
+  @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
   @@map("exceptions")
+}
+
+/// Append-only audit trail (DB trigger). Actor is who the caller says acted; api_key_id is
+/// which key made the call, null for the system (the matcher).
+model ExceptionEvent {
+  id          BigInt           @id @default(autoincrement())
+  tenantId    String           @map("tenant_id") @db.Uuid
+  exceptionId String           @map("exception_id") @db.Uuid
+  action      ExceptionAction
+  actor       String
+  apiKeyId    String?          @map("api_key_id") @db.Uuid
+  fromStatus  ExceptionStatus? @map("from_status")
+  toStatus    ExceptionStatus  @map("to_status")
+  details     Json
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant    Tenant         @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  exception ReconException @relation(fields: [tenantId, exceptionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  apiKey    ApiKey?        @relation(fields: [apiKeyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, exceptionId, id])
+  @@map("exception_events")
 }
