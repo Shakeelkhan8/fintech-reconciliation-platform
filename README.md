@@ -37,3 +37,23 @@ npm run db:drift    # migrations vs schema.prisma (needs SHADOW_DATABASE_URL)
 ```
 
 **Pin Prisma 7.** npm's `latest` tag for `prisma` points at an 8.0 release candidate.
+
+## Release
+
+CI runs on every push to `main` and on every pull request. To release:
+
+1. Bump `version` in `package.json` and commit.
+2. Push a signed tag:
+
+   ```bash
+   git tag -s vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
+   ```
+
+The release workflow then:
+
+1. reruns all CI checks;
+2. checks that the tag matches `package.json`;
+3. pushes `ghcr.io/shakeelkhan8/fintech-reconciliation-platform:X.Y.Z` (private);
+4. creates a GitHub release. `0.x` versions are marked as pre-releases.
+
+Deployment to a server is not automated yet. It comes with the VPS in Phase 2.
