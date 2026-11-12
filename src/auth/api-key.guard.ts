@@ -1,0 +1,50 @@
+import {
+  CanActivate,
+  createParamDecorator,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import type { Request } from 'express';
+import { PrismaService } from '../core/prisma.service.js';
+import { sha256 } from '../core/hash.js';
+
+export interface TenantContext {
+  id: string;
+  currency: string;
+}
+
+type TenantRequest = Request & { tenant?: TenantContext };
+
+const BEARER = /^Bearer ([A-Za-z0-9_-]{20,200})$/;
+
+/**
+ * The tenant is derived from the API key and nothing else: no endpoint reads a
+ * tenant id from the path, query or body. Runs before the upload interceptor, so an
+ * unauthenticated upload never reaches the disk.
+ */
+@Injectable()
+export class ApiKeyGuard implements CanActivate {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
+    const req = ctx.switchToHttp().getRequest<TenantRequest>();
+    const match = BEARER.exec(req.headers.authorization ?? '');
+    if (!match) throw new UnauthorizedException();
+
+    const key = await this.prisma.apiKey.findUnique({
+      where: { keySha256: sha256(match[1]) },
+      select: { revokedAt: true, tenant: { select: { id: true, currency: true } } },
+    });
+    if (!key || key.revokedAt) throw new UnauthorizedException();
+
+    req.tenant = key.tenant;
+    return true;
+  }
+}
+
+export const CurrentTenant = createParamDecorator((_: unknown, ctx: ExecutionContext): TenantContext => {
+  const tenant = ctx.switchToHttp().getRequest<TenantRequest>().tenant;
+  if (!tenant) throw new UnauthorizedException();
+  return tenant;
+});

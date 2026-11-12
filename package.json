@@ -1,0 +1,67 @@
+{
+  "name": "fintech-reconciliation-platform",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24.11 <25"
+  },
+  "scripts": {
+    "build": "nest build",
+    "start:api": "node dist/main.api.js",
+    "start:worker": "node dist/main.worker.js",
+    "dev:api": "nest start --watch --entryFile main.api",
+    "dev:worker": "nest start --watch --entryFile main.worker",
+    "prisma:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "oxlint --type-aware src/ test/",
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
+    "db:drift": "prisma migrate diff --from-migrations prisma/migrations --to-schema prisma/schema.prisma --exit-code"
+  },
+  "dependencies": {
+    "@nestjs/bullmq": "12.0.1",
+    "@nestjs/common": "12.4.2",
+    "@nestjs/core": "12.4.2",
+    "@nestjs/platform-express": "12.4.2",
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "bullmq": "6.7.5",
+    "csv-parse": "7.0.3",
+    "ioredis": "6.0.0",
+    "pg": "8.23.1",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "12.0.12",
+    "@nestjs/schematics": "12.0.13",
+    "@nestjs/testing": "12.4.2",
+    "@testcontainers/postgresql": "12.2.1",
+    "@testcontainers/redis": "12.2.1",
+    "@types/express": "5.0.6",
+    "@types/multer": "2.3.0",
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "@types/supertest": "7.2.1",
+    "oxlint": "1.93.0",
+    "oxlint-tsgolint": "7.0.2006",
+    "prettier": "3.10.1",
+    "prisma": "7.10.1",
+    "supertest": "7.3.2",
+    "testcontainers": "12.2.1",
+    "typescript": "6.0.2",
+    "vite": "8.3.8",
+    "vitest": "4.1.12"
+  },
+  "allowScripts": {
+    "@prisma/engines@7.10.1": true,
+    "prisma@7.10.1": true,
+    "protobufjs": false,
+    "ssh2": false
+  }
+}

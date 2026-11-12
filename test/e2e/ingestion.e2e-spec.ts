@@ -1,0 +1,296 @@
+import { readFile, mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import request from 'supertest';
+import { sha256 } from '../../src/core/hash.js';
+import { storedFilePath } from '../../src/ingestion/ingestion.paths.js';
+import {
+  courierA,
+  createTenant,
+  MAX_UPLOAD_BYTES,
+  startApp,
+  upload,
+  waitForStatus,
+  type TestApp,
+} from './harness.js';
+
+const SAMPLE = await readFile('fixtures/formats/courier_a/sample.csv');
+
+let t: TestApp;
+beforeAll(async () => {
+  t = await startApp();
+});
+afterAll(async () => {
+  await t?.close();
+});
+
+const countRows = (tenantId: string) => t.prisma.externalTransaction.count({ where: { tenantId } });
+
+describe('upload + ingest courier_a', () => {
+  it('ingests the sample: 3 rows stored, 3 rows rejected with reasons, TOTAL skipped', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+
+    const res = await upload(t.app, auth, SAMPLE);
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ status: 'received', duplicate: false });
+
+    const file = await waitForStatus(t.app, auth, res.body.id);
+    expect(file).toMatchObject({
+      status: 'parsed',
+      rowsTotal: 6,
+      rowsInserted: 3,
+      rowsRejected: 3,
+      rowsDuplicate: 0,
+      rowsSkipped: 1,
+      error: null,
+    });
+    expect(file.rowErrors.map((e: { rowNumber: number; reason: string }) => [e.rowNumber, e.reason])).toEqual(
+      [
+        [7, 'invalid_amount'],
+        [8, 'arithmetic_mismatch'],
+        [9, 'invalid_date'],
+      ],
+    );
+
+    const stored = await t.prisma.externalTransaction.findMany({
+      where: { tenantId },
+      orderBy: { naturalKey: 'asc' },
+      select: {
+        naturalKey: true,
+        reference: true,
+        grossMinor: true,
+        feeMinor: true,
+        netMinor: true,
+        status: true,
+      },
+    });
+    expect(stored).toEqual([
+      {
+        naturalKey: 'CPR-2026-001234|CA10293847',
+        reference: 'ORD-55821',
+        grossMinor: 345000n,
+        feeMinor: 20880n,
+        netMinor: 324120n,
+        status: 'unmatched',
+      },
+      {
+        naturalKey: 'CPR-2026-001234|CA10293848',
+        reference: 'ORD-55822',
+        grossMinor: 120000n,
+        feeMinor: 17400n,
+        netMinor: 102600n,
+        status: 'unmatched',
+      },
+      {
+        naturalKey: 'CPR-2026-001234|CA10293849',
+        reference: null,
+        grossMinor: 200000n,
+        feeMinor: 17400n,
+        netMinor: 182600n,
+        status: 'unmatched',
+      },
+    ]);
+  });
+
+  it('uploading the same bytes again is a no-op: same id, 200, nothing new stored', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const first = await upload(t.app, auth, SAMPLE);
+    await waitForStatus(t.app, auth, first.body.id);
+
+    const again = await upload(t.app, auth, SAMPLE);
+
+    expect(again.status).toBe(200);
+    expect(again.body).toEqual({ id: first.body.id, status: 'parsed', duplicate: true });
+    expect(await t.prisma.ingestionFile.count({ where: { tenantId } })).toBe(1);
+    expect(await countRows(tenantId)).toBe(3);
+  });
+
+  it('five concurrent uploads of one new file create exactly one ingestion', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+
+    const responses = await Promise.all(Array.from({ length: 5 }, () => upload(t.app, auth, SAMPLE)));
+
+    expect(responses.map((r) => r.status).sort((a, b) => a - b)).toEqual([200, 200, 200, 200, 202]);
+    expect(new Set(responses.map((r) => r.body.id)).size).toBe(1);
+    await waitForStatus(t.app, auth, responses[0].body.id);
+    expect(await t.prisma.ingestionFile.count({ where: { tenantId } })).toBe(1);
+    expect(await countRows(tenantId)).toBe(3);
+  });
+
+  it('an overlapping export (different bytes, same rows) stores nothing new', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const lines = [
+      'CPR-9,TRK-1,ORD-1,100,10,0,90,01/11/2026,02/11/2026',
+      'CPR-9,TRK-2,ORD-2,200,10,0,190,01/11/2026,02/11/2026',
+    ];
+    const first = await upload(t.app, auth, courierA(lines, 'export 1'));
+    await waitForStatus(t.app, auth, first.body.id);
+
+    const overlap = await upload(
+      t.app,
+      auth,
+      courierA([...lines, 'CPR-9,TRK-3,ORD-3,300,10,0,290,01/11/2026,02/11/2026'], 'export 2'),
+    );
+    expect(overlap.status).toBe(202);
+    const file = await waitForStatus(t.app, auth, overlap.body.id);
+
+    expect(file).toMatchObject({
+      status: 'parsed',
+      rowsTotal: 3,
+      rowsInserted: 1,
+      rowsDuplicate: 2,
+      rowsRejected: 0,
+    });
+    expect(await countRows(tenantId)).toBe(3);
+  });
+
+  it('a changed duplicate is reported and never applied: the first version stays', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const original = await upload(
+      t.app,
+      auth,
+      courierA(['CPR-7,TRK-1,ORD-1,100,10,0,90,01/11/2026,02/11/2026']),
+    );
+    await waitForStatus(t.app, auth, original.body.id);
+
+    const changed = await upload(
+      t.app,
+      auth,
+      courierA(['CPR-7,TRK-1,ORD-1,150,10,0,140,01/11/2026,02/11/2026'], 'resent'),
+    );
+    const file = await waitForStatus(t.app, auth, changed.body.id);
+
+    expect(file).toMatchObject({ rowsTotal: 1, rowsInserted: 0, rowsRejected: 1, rowsDuplicate: 0 });
+    expect(file.rowErrors).toEqual([
+      expect.objectContaining({ rowNumber: 4, reason: 'conflicting_duplicate' }),
+    ]);
+    const stored = await t.prisma.externalTransaction.findMany({
+      where: { tenantId },
+      select: { grossMinor: true },
+    });
+    expect(stored).toEqual([{ grossMinor: 10000n }]);
+  });
+
+  it('a file with a wrong header ends failed without retrying', async () => {
+    const { auth } = await createTenant(t.prisma);
+    const res = await upload(t.app, auth, 't1\nt2\nCPR No,Tracking No,COD Amount\nCPR-1,TRK-1,100\n');
+
+    const file = await waitForStatus(t.app, auth, res.body.id);
+
+    expect(file.status).toBe('failed');
+    expect(file.error).toMatch(/missing columns: Order Ref/);
+  });
+});
+
+describe('at-least-once safety of the ingest job', () => {
+  /** Stores a file and its ingestion row without enqueueing, so the test drives the runner. */
+  async function storeWithoutEnqueue(tenantId: string, csv: string) {
+    const sha = sha256(csv);
+    const path = storedFilePath(t.uploadDir, tenantId, sha);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, csv);
+    const file = await t.prisma.ingestionFile.create({
+      data: {
+        tenantId,
+        source: 'courier_a',
+        fileSha256: sha,
+        originalFilename: 'big.csv',
+        sizeBytes: csv.length,
+      },
+    });
+    return file.id;
+  }
+
+  const bigFile = (n: number) =>
+    courierA(
+      Array.from({ length: n }, (_, i) => `CPR-B,TRK-${i},ORD-${i},100,10,0,90,01/11/2026,02/11/2026`),
+      `big ${n}`,
+    );
+
+  it('a crash after the first chunk, then a retry, ends with every row stored once', async () => {
+    const { tenantId } = await createTenant(t.prisma);
+    const fileId = await storeWithoutEnqueue(tenantId, bigFile(1200)); // 3 chunks of 500
+
+    const runner = t.runner as unknown as { flush: (...args: unknown[]) => Promise<void> };
+    const realFlush = runner.flush.bind(t.runner);
+    let calls = 0;
+    const spy = vi.spyOn(runner, 'flush').mockImplementation(async (...args) => {
+      if (++calls === 2) throw new Error('simulated crash');
+      return realFlush(...args);
+    });
+    await expect(t.runner.run(fileId)).rejects.toThrow('simulated crash');
+    spy.mockRestore();
+
+    expect(await countRows(tenantId)).toBe(500);
+    expect((await t.prisma.ingestionFile.findUniqueOrThrow({ where: { id: fileId } })).status).toBe(
+      'parsing',
+    );
+
+    await t.runner.run(fileId);
+
+    expect(await countRows(tenantId)).toBe(1200);
+    expect(await t.prisma.ingestionFile.findUniqueOrThrow({ where: { id: fileId } })).toMatchObject({
+      status: 'parsed',
+      rowsTotal: 1200,
+      rowsInserted: 1200,
+      rowsDuplicate: 0,
+      rowsRejected: 0,
+    });
+  });
+
+  it('two concurrent runs of the same job store every row once and report the same counts', async () => {
+    const { tenantId } = await createTenant(t.prisma);
+    const fileId = await storeWithoutEnqueue(tenantId, bigFile(1100));
+
+    await Promise.all([t.runner.run(fileId), t.runner.run(fileId)]);
+
+    expect(await countRows(tenantId)).toBe(1100);
+    expect(await t.prisma.ingestionFile.findUniqueOrThrow({ where: { id: fileId } })).toMatchObject({
+      status: 'parsed',
+      rowsInserted: 1100,
+      rowsDuplicate: 0,
+      rowsRejected: 0,
+    });
+  });
+});
+
+describe('auth, tenant isolation and input limits', () => {
+  it('another tenant cannot see an ingestion (404), and bad or missing keys get 401', async () => {
+    const a = await createTenant(t.prisma, 'A');
+    const b = await createTenant(t.prisma, 'B');
+    const res = await upload(t.app, a.auth, SAMPLE);
+    const http = request(t.app.getHttpServer());
+
+    expect((await http.get(`/v1/ingestions/${res.body.id}`).set('Authorization', b.auth)).status).toBe(404);
+    expect((await http.get(`/v1/ingestions/${res.body.id}`)).status).toBe(401);
+    expect(
+      (
+        await http
+          .get(`/v1/ingestions/${res.body.id}`)
+          .set('Authorization', 'Bearer rk_notarealkeynotarealkey')
+      ).status,
+    ).toBe(401);
+    expect((await upload(t.app, 'Bearer rk_notarealkeynotarealkey', SAMPLE)).status).toBe(401);
+  });
+
+  it('a revoked key gets 401', async () => {
+    const a = await createTenant(t.prisma);
+    await t.prisma.apiKey.updateMany({ where: { tenantId: a.tenantId }, data: { revokedAt: new Date() } });
+
+    expect((await upload(t.app, a.auth, SAMPLE)).status).toBe(401);
+  });
+
+  it('rejects an unsupported source, a missing file, an empty file and an oversized file', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const http = request(t.app.getHttpServer());
+
+    expect((await upload(t.app, auth, SAMPLE, 'courier_b')).status).toBe(400);
+    expect((await upload(t.app, auth, SAMPLE, 'nope')).status).toBe(400);
+    expect(
+      (await http.post('/v1/ingestions').set('Authorization', auth).field('source', 'courier_a')).status,
+    ).toBe(400);
+    expect((await upload(t.app, auth, '')).status).toBe(400);
+    expect((await upload(t.app, auth, Buffer.alloc(MAX_UPLOAD_BYTES + 1, 'a'))).status).toBe(413);
+    expect((await http.get('/v1/ingestions/not-a-uuid').set('Authorization', auth)).status).toBe(400);
+    expect(await t.prisma.ingestionFile.count({ where: { tenantId } })).toBe(0);
+  });
+});

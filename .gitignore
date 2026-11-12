@@ -1,0 +1,10 @@
+# Private design notes: never commit
+docs/
+
+node_modules/
+dist/
+coverage/
+src/generated/
+uploads/
+.env
+*.tsbuildinfo

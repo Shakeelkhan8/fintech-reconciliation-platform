@@ -1,0 +1,51 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      # Shadow database for the schema drift check only; tests use Testcontainers.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: recon
+          POSTGRES_PASSWORD: recon
+          POSTGRES_DB: shadow
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U recon -d shadow"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      SHADOW_DATABASE_URL: postgresql://recon:recon@localhost:5432/shadow
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24.20.0
+          cache: npm
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npx prettier --check "src/**/*.ts" "test/**/*.ts" "!src/generated/**"
+      - name: Schema drift (migrations vs schema.prisma)
+        run: npm run db:drift
+      - run: npm test
+      - name: End-to-end (real Postgres + Redis via Testcontainers)
+        run: npm run test:e2e
+      - run: npm run build
+      - name: Docker image builds
+        run: docker build --target runtime -t recon:ci .

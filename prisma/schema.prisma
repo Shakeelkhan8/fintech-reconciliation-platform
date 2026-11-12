@@ -1,0 +1,203 @@
+// Money paths (ingestion inserts, matching, ledger posting) use raw SQL; see docs/adr/0001.
+// Invariants Prisma cannot express (CHECKs, partial index, ledger triggers) live in the
+// migration SQL. Every child references (tenant_id, id) of its parent, so a row can never
+// point at another tenant's row.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum IngestionSource {
+  courier_a
+  courier_b
+  psp_x
+
+  @@map("ingestion_source")
+}
+
+enum IngestionStatus {
+  received
+  parsing
+  parsed
+  failed
+
+  @@map("ingestion_status")
+}
+
+enum ExternalTxStatus {
+  unmatched
+  matched
+  exception
+
+  @@map("external_tx_status")
+}
+
+enum LedgerSide {
+  debit
+  credit
+
+  @@map("ledger_side")
+}
+
+model Tenant {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  currency  String   @db.Char(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  apiKeys              ApiKey[]
+  ingestionFiles       IngestionFile[]
+  ingestionRowErrors   IngestionRowError[]
+  externalTransactions ExternalTransaction[]
+  ledgerAccounts       LedgerAccount[]
+  ledgerTransactions   LedgerTransaction[]
+  ledgerEntries        LedgerEntry[]
+
+  @@map("tenants")
+}
+
+model ApiKey {
+  id        String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String    @map("tenant_id") @db.Uuid
+  keySha256 String    @unique @map("key_sha256") @db.Char(64)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId])
+  @@map("api_keys")
+}
+
+model IngestionFile {
+  id               String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String          @map("tenant_id") @db.Uuid
+  source           IngestionSource
+  fileSha256       String          @map("file_sha256") @db.Char(64)
+  originalFilename String          @map("original_filename")
+  sizeBytes        Int             @map("size_bytes")
+  status           IngestionStatus @default(received)
+  rowsTotal        Int?            @map("rows_total")
+  rowsInserted     Int?            @map("rows_inserted")
+  rowsDuplicate    Int?            @map("rows_duplicate")
+  rowsRejected     Int?            @map("rows_rejected")
+  rowsSkipped      Int?            @map("rows_skipped")
+  error            String?
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime        @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  tenant               Tenant                @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  rowErrors            IngestionRowError[]
+  externalTransactions ExternalTransaction[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, source, fileSha256])
+  @@map("ingestion_files")
+}
+
+model IngestionRowError {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  fileId    String   @map("file_id") @db.Uuid
+  rowNumber Int      @map("row_number")
+  reason    String
+  details   String?
+  raw       Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  file   IngestionFile @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([fileId, rowNumber])
+  @@map("ingestion_row_errors")
+}
+
+model ExternalTransaction {
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId      String           @map("tenant_id") @db.Uuid
+  fileId        String           @map("file_id") @db.Uuid
+  source        IngestionSource
+  naturalKey    String           @map("natural_key")
+  rowSha256     String           @map("row_sha256") @db.Char(64)
+  reference     String?
+  counterparty  String
+  grossMinor    BigInt           @map("gross_minor")
+  feeMinor      BigInt           @map("fee_minor")
+  netMinor      BigInt           @map("net_minor")
+  currency      String           @db.Char(3)
+  valueDate     DateTime         @map("value_date") @db.Date
+  status        ExternalTxStatus @default(unmatched)
+  nextAttemptAt DateTime         @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  raw           Json
+  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  file   IngestionFile @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, source, naturalKey])
+  @@index([tenantId, fileId])
+  @@map("external_transactions")
+}
+
+model LedgerAccount {
+  id         String     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String     @map("tenant_id") @db.Uuid
+  code       String
+  normalSide LedgerSide @map("normal_side")
+  currency   String     @db.Char(3)
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant  Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  entries LedgerEntry[]
+
+  @@unique([tenantId, id])
+  // Target of the entries FK, so an entry's currency must equal its account's currency.
+  @@unique([tenantId, id, currency])
+  @@unique([tenantId, code])
+  @@map("ledger_accounts")
+}
+
+model LedgerTransaction {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId       String   @map("tenant_id") @db.Uuid
+  idempotencyKey String   @map("idempotency_key")
+  kind           String
+  occurredAt     DateTime @map("occurred_at") @db.Timestamptz(6)
+  reversesId     String?  @map("reverses_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  reverses   LedgerTransaction?  @relation("Reversal", fields: [tenantId, reversesId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  reversedBy LedgerTransaction[] @relation("Reversal")
+  entries    LedgerEntry[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, idempotencyKey])
+  @@map("ledger_transactions")
+}
+
+model LedgerEntry {
+  id            BigInt     @id @default(autoincrement())
+  tenantId      String     @map("tenant_id") @db.Uuid
+  transactionId String     @map("transaction_id") @db.Uuid
+  accountId     String     @map("account_id") @db.Uuid
+  side          LedgerSide
+  amountMinor   BigInt     @map("amount_minor")
+  currency      String     @db.Char(3)
+
+  tenant      Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  transaction LedgerTransaction @relation(fields: [tenantId, transactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  account     LedgerAccount     @relation(fields: [tenantId, accountId, currency], references: [tenantId, id, currency], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, accountId])
+  @@index([tenantId, transactionId])
+  @@map("ledger_entries")
+}
