@@ -35,12 +35,7 @@ export class ExpectedPaymentsService {
     private readonly matchTrigger: MatchTrigger,
   ) {}
 
-  /**
-   * All-or-nothing. A payment already stored with identical data is a no-op; one stored
-   * with different data rejects the whole batch with 409, because silently keeping
-   * either version would hide a disagreement about money. Each new payment posts
-   * Dr receivable:<counterparty> / Cr sales:* in the same DB transaction.
-   */
+  /** All or nothing: identical data is a no-op, different data for an existing order is a 409. */
   async create(tenant: TenantContext, items: NewExpectedPayment[]) {
     const result = await this.prisma.$transaction(
       async (tx) => {
@@ -98,9 +93,7 @@ export class ExpectedPaymentsService {
         }));
         await this.ledger.postMany(tx, tenant, postings);
 
-        // Remittances often arrive before their orders and wait (next_attempt_at in the
-        // future). Make the ones these payments could match due now: same reference, or
-        // no reference (pass 2), for the same counterparty.
+        // Lines that arrived before their order are waiting; make the ones these payments could match due now.
         if (inserted.length > 0) {
           await tx.$executeRaw`
             UPDATE external_transactions SET next_attempt_at = now()

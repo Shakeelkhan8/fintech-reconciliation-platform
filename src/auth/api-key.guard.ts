@@ -20,11 +20,8 @@ type TenantRequest = Request & { tenant?: TenantContext };
 
 const BEARER = /^Bearer ([A-Za-z0-9_-]{20,200})$/;
 
-/**
- * The tenant is derived from the API key and nothing else: no endpoint reads a
- * tenant id from the path, query or body. Runs before the upload interceptor, so an
- * unauthenticated upload never reaches the disk.
- */
+// The tenant comes from the API key only, never from the request. Guards run before the
+// upload interceptor, so an unauthenticated upload never touches the disk.
 @Injectable()
 export class ApiKeyGuard implements CanActivate {
   constructor(private readonly prisma: PrismaService) {}

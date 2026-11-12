@@ -19,10 +19,7 @@ export class MatchProcessor extends WorkerHost implements OnModuleInit {
     super();
   }
 
-  /**
-   * The sweep makes a lost enqueue harmless (ADR 0002): every minute it re-triggers each
-   * tenant with due rows. Upserting the scheduler is idempotent across restarts and replicas.
-   */
+  // Every minute the sweep re-triggers tenants with due lines, so a lost enqueue only delays matching.
   async onModuleInit(): Promise<void> {
     await this.queue.upsertJobScheduler(
       SWEEP_SCHEDULER_ID,

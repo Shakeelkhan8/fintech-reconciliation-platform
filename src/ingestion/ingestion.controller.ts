@@ -15,7 +15,6 @@ import type { Response } from 'express';
 import { rm } from 'node:fs/promises';
 import { z } from 'zod';
 import { ApiKeyGuard, CurrentTenant, type TenantContext } from '../auth/api-key.guard.js';
-import { PARSERS } from './ingestion.queue.js';
 import { IngestionService, type RegisterResult } from './ingestion.service.js';
 
 const uploadBody = z.object({ source: z.enum(['courier_a', 'courier_b', 'psp_x']) });
@@ -40,9 +39,6 @@ export class IngestionController {
       if (file.size === 0) throw new BadRequestException('file is empty');
       const parsed = uploadBody.safeParse(body);
       if (!parsed.success) throw new BadRequestException(z.prettifyError(parsed.error));
-      if (!PARSERS[parsed.data.source]) {
-        throw new BadRequestException(`source ${parsed.data.source} is not supported yet`);
-      }
 
       const result = await this.ingestion.register(tenant.id, parsed.data.source, file);
       res.status(result.duplicate ? 200 : 202);

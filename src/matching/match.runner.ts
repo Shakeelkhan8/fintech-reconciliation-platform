@@ -29,18 +29,10 @@ interface ExternalRow {
 type Tx = Prisma.TransactionClient;
 
 /**
- * Matches one external row per DB transaction (docs/DESIGN.md §4).
- *
- * Concurrency: the row is claimed with FOR UPDATE SKIP LOCKED, so parallel runners
- * never work on the same row. Candidate expected payments are locked with plain
- * FOR UPDATE in id order: a runner waits rather than skipping, so a locked candidate
- * is never miscounted as missing, and Postgres re-checks `status = 'open'` after the
- * wait. The DB backstops all of it: one match per external row and per expected
- * payment, one posting per idempotency key.
- *
- * It refuses to guess. Pass 1 needs the order reference to hit exactly one open payment
- * with the same amount. Pass 2 runs only for lines with no reference and needs exactly
- * one candidate. Everything else becomes an exception or waits for more data.
+ * Matches one remittance line per DB transaction. Lines are claimed with SKIP LOCKED;
+ * candidate payments are locked with a plain FOR UPDATE, so a busy candidate is waited
+ * for rather than skipped and miscounted. Anything that isn't one exact candidate
+ * becomes an exception or waits for more data.
  */
 @Injectable()
 export class MatchRunner {

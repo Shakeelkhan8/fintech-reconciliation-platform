@@ -1,6 +1,9 @@
 import { BullModule } from '@nestjs/bullmq';
 import type { IngestionSource } from '../generated/prisma/enums.js';
+import { createReadStream } from 'node:fs';
 import { parseCourierA } from './formats/courier-a.js';
+import { parseCourierB } from './formats/courier-b.js';
+import { parsePspX } from './formats/psp-x.js';
 import type { Parser } from './formats/types.js';
 
 export const INGESTION_QUEUE = 'ingestion';
@@ -23,7 +26,8 @@ export const ingestionQueue = () =>
     },
   });
 
-/** Sources this build can parse. The others exist in the schema but are not built yet. */
-export const PARSERS: Partial<Record<IngestionSource, Parser>> = {
-  courier_a: parseCourierA,
+export const PARSERS: Record<IngestionSource, Parser> = {
+  courier_a: (path) => parseCourierA(createReadStream(path)),
+  courier_b: parseCourierB,
+  psp_x: (path) => parsePspX(createReadStream(path)),
 };
