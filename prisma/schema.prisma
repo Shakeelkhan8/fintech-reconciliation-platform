@@ -36,6 +36,7 @@ enum ExternalTxStatus {
   matched
   exception
   dismissed
+  posted
 
   @@map("external_tx_status")
 }
@@ -54,6 +55,7 @@ enum ExceptionType {
   amount_mismatch
   already_reconciled
   unsupported_line
+  returned_order
 
   @@map("exception_type")
 }
@@ -188,7 +190,7 @@ model ExternalTransaction {
 
   tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   file       IngestionFile    @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
-  match      Match?
+  matches    Match[]
   exceptions ReconException[]
 
   @@unique([tenantId, id])
@@ -225,7 +227,7 @@ model LedgerTransaction {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  match      Match?
+  matches    Match[]
   reverses   LedgerTransaction?  @relation("Reversal", fields: [tenantId, reversesId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   reversedBy LedgerTransaction[] @relation("Reversal")
   entries    LedgerEntry[]
@@ -274,7 +276,7 @@ model ExpectedPayment {
   @@map("expected_payments")
 }
 
-/// v0.1 is one-to-one both ways; pass 3 (many-to-one) relaxes both unique keys.
+/// One line can settle several payments (pass 3); a payment is settled at most once.
 model Match {
   id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId              String   @map("tenant_id") @db.Uuid
@@ -290,9 +292,9 @@ model Match {
   expectedPayment     ExpectedPayment     @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   ledgerTransaction   LedgerTransaction   @relation(fields: [tenantId, ledgerTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
 
-  @@unique([tenantId, externalTransactionId])
+  @@unique([tenantId, externalTransactionId, expectedPaymentId])
   @@unique([tenantId, expectedPaymentId])
-  @@unique([tenantId, ledgerTransactionId])
+  @@index([tenantId, ledgerTransactionId])
   @@map("matches")
 }
 

@@ -1,4 +1,5 @@
 import { LedgerService } from '../../src/ledger/ledger.service.js';
+import { MatchWriter } from '../../src/matching/match-writer.js';
 import { createTenant, api, seedExternal, startApp, type TestApp } from './harness.js';
 
 /** No queue workers: each test runs the matcher itself, so outcomes are deterministic. */
@@ -94,7 +95,7 @@ describe('matcher', () => {
     await http.expected([expected('ORD-1', '100.00')]);
     const [ext] = await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-1', gross: 10000n, fee: 1250n }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
 
     expect((await statusOf(ext)).status).toBe('matched');
     expect(await t.prisma.match.findFirstOrThrow({ where: { tenantId } })).toMatchObject({
@@ -113,7 +114,7 @@ describe('matcher', () => {
     await t.matcher.runTenant(tenantId);
     const postings = await t.prisma.ledgerTransaction.count({ where: { tenantId } });
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 0, posted: 0 });
     expect(await t.prisma.ledgerTransaction.count({ where: { tenantId } })).toBe(postings);
   });
 
@@ -122,7 +123,7 @@ describe('matcher', () => {
     await http.expected([expected('ORD-1', '100.00')]);
     const [ext] = await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-1', gross: 9000n }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0, posted: 0 });
 
     expect((await statusOf(ext)).status).toBe('exception');
     expect(await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } })).toMatchObject({
@@ -143,7 +144,7 @@ describe('matcher', () => {
     await t.matcher.runTenant(tenantId);
     await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-1', gross: 10000n }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0, posted: 0 });
     expect((await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } })).type).toBe(
       'already_reconciled',
     );
@@ -157,14 +158,14 @@ describe('matcher', () => {
       { reference: 'ORD-STILL-MISSING', gross: 7000n },
     ]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 2 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 2, posted: 0 });
     const deferred = await statusOf(ext);
     expect(deferred.status).toBe('unmatched');
     expect(deferred.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
 
     await http.expected([expected('ORD-LATE', '50.00')]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
     // A line whose order is still missing keeps waiting; it is not retried for nothing.
     expect((await statusOf(unrelated)).nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 14 * 60_000);
   });
@@ -173,7 +174,7 @@ describe('matcher', () => {
     const { tenantId } = await tenantWithApi();
     await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-NEVER', gross: 5000n, ageHours: 73 }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0, posted: 0 });
     expect((await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } })).type).toBe(
       'unmatched_remittance',
     );
@@ -188,7 +189,7 @@ describe('matcher', () => {
     ]);
     await seedExternal(t.prisma, tenantId, [{ reference: null, gross: 5000n, valueDate: '2026-11-12' }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
     const match = await t.prisma.match.findFirstOrThrow({
       where: { tenantId },
       include: { expectedPayment: true },
@@ -201,7 +202,7 @@ describe('matcher', () => {
     await http.expected([expected('ORD-A', '50.00', '2026-11-05'), expected('ORD-B', '50.00', '2026-11-06')]);
     await seedExternal(t.prisma, tenantId, [{ reference: null, gross: 5000n }]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0, posted: 0 });
     const exception = await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } });
     expect(exception.type).toBe('ambiguous_match');
     expect(exception.details).toMatchObject({ candidate_count: 2 });
@@ -215,7 +216,7 @@ describe('matcher', () => {
       { reference: 'ORD-2', gross: 0n },
     ]);
 
-    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 2, deferred: 0 });
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 2, deferred: 0, posted: 0 });
     expect(await t.prisma.reconException.count({ where: { tenantId, type: 'unsupported_line' } })).toBe(2);
   });
 });
@@ -319,5 +320,131 @@ describe('exceptions API', () => {
     expect((await b.http.exceptions()).body.items).toHaveLength(0);
     expect((await b.http.balance('receivable:courier_a')).status).toBe(404);
     expect((await a.http.exceptions('?cursor=bm90LWEtY3Vyc29y')).status).toBe(400);
+  });
+});
+
+describe('pass 3: one parcel for several orders', () => {
+  it('matches when every order is open and the amounts add up exactly', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD-A', '100.00'), expected('ORD-B', '50.00')]);
+    const [line] = await seedExternal(t.prisma, tenantId, [
+      { reference: 'ORD-A / ORD-B', gross: 15000n, fee: 1000n },
+    ]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
+
+    const matches = await t.prisma.match.findMany({
+      where: { tenantId, externalTransactionId: line },
+      include: { expectedPayment: true },
+      orderBy: { amountMinor: 'desc' },
+    });
+    expect(matches.map((m) => [m.pass, m.expectedPayment.orderRef, m.amountMinor])).toEqual([
+      [3, 'ORD-A', 10000n],
+      [3, 'ORD-B', 5000n],
+    ]);
+    expect(new Set(matches.map((m) => m.ledgerTransactionId)).size).toBe(1); // one posting for the line
+    expect(await balance(http, 'receivable:courier_a')).toBe('0.00');
+    expect(await balance(http, 'bank')).toBe('140.00');
+  });
+
+  it('tries the whole reference first, so a reference containing a separator is not split', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD/2026/7', '70.00')]);
+    await seedExternal(t.prisma, tenantId, [{ reference: 'ORD/2026/7', gross: 7000n }]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
+    expect((await t.prisma.match.findFirstOrThrow({ where: { tenantId } })).pass).toBe(1);
+  });
+
+  it('refuses when the amounts do not add up, or an order is already paid', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([
+      expected('ORD-A', '100.00'),
+      expected('ORD-B', '50.00'),
+      expected('ORD-C', '30.00'),
+    ]);
+    await seedExternal(t.prisma, tenantId, [
+      { reference: 'ORD-C', gross: 3000n }, // pays ORD-C first
+      { reference: 'ORD-A, ORD-B', gross: 14000n }, // 10.00 short
+      { reference: 'ORD-B + ORD-C', gross: 8000n }, // ORD-C is already paid
+    ]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 2, deferred: 0, posted: 0 });
+    const types = await t.prisma.reconException.findMany({ where: { tenantId }, select: { type: true } });
+    expect(types.map((x) => x.type).sort()).toEqual(['already_reconciled', 'amount_mismatch']);
+    expect(await t.prisma.expectedPayment.count({ where: { tenantId, status: 'open' } })).toBe(2);
+  });
+
+  it('waits while one of the orders is not loaded yet', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD-A', '100.00')]);
+    await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-A / ORD-LATER', gross: 15000n }]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 1, posted: 0 });
+
+    await http.expected([expected('ORD-LATER', '50.00')]);
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 1, exception: 0, deferred: 0, posted: 0 });
+  });
+
+  it('two combined parcels racing for a shared order: one matches, the other is refused', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD-A', '10.00'), expected('ORD-B', '20.00'), expected('ORD-C', '30.00')]);
+    await seedExternal(t.prisma, tenantId, [
+      { reference: 'ORD-A/ORD-B', gross: 3000n },
+      { reference: 'ORD-B/ORD-C', gross: 5000n },
+    ]);
+
+    // Same forced overlap as the pass 2 race: without the row locks both would reach the writer.
+    const writer = t.app.get(MatchWriter, { strict: false });
+    const realSettle = writer.settle.bind(writer);
+    let arrived = 0;
+    let release!: () => void;
+    const both = new Promise<void>((r) => (release = r));
+    const spy = vi.spyOn(writer, 'settle').mockImplementation(async (...args) => {
+      if (++arrived === 2) release();
+      await Promise.race([both, new Promise((r) => setTimeout(r, 500))]);
+      return realSettle(...args);
+    });
+    let runs;
+    try {
+      runs = await Promise.all([t.matcher.runTenant(tenantId), t.matcher.runTenant(tenantId)]);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(runs.reduce((n, r) => n + r.matched, 0)).toBe(1);
+    expect(runs.reduce((n, r) => n + r.exception, 0)).toBe(1);
+    expect((await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } })).type).toBe(
+      'already_reconciled',
+    );
+  });
+});
+
+describe('returned parcels', () => {
+  it('posts the RTO charge when no open order is waiting for the parcel', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    const [line] = await seedExternal(t.prisma, tenantId, [
+      { reference: null, gross: 0n, fee: 18000n, counterparty: 'courier_b' },
+    ]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 0, deferred: 0, posted: 1 });
+    expect((await statusOf(line)).status).toBe('posted');
+    expect(await balance(http, 'rto:courier_b')).toBe('180.00');
+    expect(await balance(http, 'bank')).toBe('-180.00');
+  });
+
+  it('opens returned_order and posts nothing when the order is still expected', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD-R', '90.00', '2026-11-05', 'courier_b')]);
+    await seedExternal(t.prisma, tenantId, [
+      { reference: 'ORD-R', gross: 0n, fee: 18000n, counterparty: 'courier_b' },
+    ]);
+
+    expect(await t.matcher.runTenant(tenantId)).toEqual({ matched: 0, exception: 1, deferred: 0, posted: 0 });
+    expect(await t.prisma.reconException.findFirstOrThrow({ where: { tenantId } })).toMatchObject({
+      type: 'returned_order',
+      details: { rto_charge: '180.00' },
+    });
+    expect((await http.balance('rto:courier_b')).status).toBe(404);
   });
 });

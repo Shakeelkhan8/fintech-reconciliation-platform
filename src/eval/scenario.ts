@@ -2,7 +2,14 @@ import { formatMinor } from '../core/money.js';
 import { createRandom, type Random } from './random.js';
 
 export type Fault =
-  'clean' | 'no_reference' | 'short_pay' | 'duplicate' | 'unknown_order' | 'typo_reference' | 'ambiguous';
+  | 'clean'
+  | 'no_reference'
+  | 'short_pay'
+  | 'duplicate'
+  | 'unknown_order'
+  | 'typo_reference'
+  | 'ambiguous'
+  | 'combined_parcel';
 
 export type Expected =
   | { outcome: 'match'; orderRef: string }
@@ -47,13 +54,14 @@ export interface Scenario {
 }
 
 export const DEFAULT_MIX: Record<Fault, number> = {
-  clean: 0.55,
+  clean: 0.51,
   no_reference: 0.15,
   short_pay: 0.08,
   duplicate: 0.05,
   unknown_order: 0.05,
   typo_reference: 0.07,
   ambiguous: 0.05,
+  combined_parcel: 0.04,
 };
 
 const REMITTED_ON = '2026-11-12';
@@ -175,6 +183,17 @@ export function generateScenario(seed: number, lineCount: number, mix = DEFAULT_
           best: { action: 'manual_match', orderRef: order.orderRef },
         });
         firstFile.push({ ...l, orderRef: typo });
+        break;
+      }
+      case 'combined_parcel': {
+        const first = newOrder();
+        const second = newOrder();
+        const l = line('CPR-1', first, first.amount + second.amount, {
+          fault,
+          expected: { outcome: 'match', orderRef: [first.orderRef, second.orderRef].sort().join(',') },
+          best: { action: 'none' },
+        });
+        firstFile.push({ ...l, orderRef: `${first.orderRef}/${second.orderRef}` });
         break;
       }
       case 'ambiguous': {

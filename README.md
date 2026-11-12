@@ -4,11 +4,15 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: milestone 4 (all three input formats).** Implemented so far:
+**Status: pass 3 (combined parcels and returns).** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - An expected payments API.
-- A conservative two-pass matcher. Pass 1 matches on reference + amount. Pass 2 matches on amount + date window, for lines without a reference, and only when exactly one candidate exists.
+- A conservative matcher that never guesses:
+  - Pass 1 matches on reference + amount.
+  - Pass 2 matches on amount + date window, for lines without a reference, and only when exactly one candidate exists.
+  - Pass 3 handles combined parcels (`ORD-1 / ORD-2`), matching only when the amounts add up exactly.
+- Returned-parcel charges are posted automatically.
 - A double-entry ledger whose zero-sum and append-only rules are enforced by Postgres.
 - An exception queue (list, assign, resolve) with an append-only audit trail.
 
@@ -49,7 +53,7 @@ A seeded generator builds orders and remittance files with labelled faults. The 
 WRITE_EVAL_REPORT=1 npm run test:e2e -- test/e2e/eval.e2e-spec.ts
 ```
 
-Current rules-only baseline (seed 42, 400 lines): **0 wrong matches**, 73.3% matched automatically, the rest sent to exceptions.
+Current rules-only baseline (seed 42, 400 lines): **0 wrong matches**, 70.0% matched automatically, the rest sent to exceptions.
 
 ## Release
 
