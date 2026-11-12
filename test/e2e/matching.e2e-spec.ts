@@ -448,3 +448,26 @@ describe('returned parcels', () => {
     expect((await http.balance('rto:courier_b')).status).toBe(404);
   });
 });
+
+describe('outbox', () => {
+  it('writes the event in the same transaction as the match, so a rollback leaves neither', async () => {
+    const { tenantId, http } = await tenantWithApi();
+    await http.expected([expected('ORD-1', '50.00')]);
+    await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-1', gross: 5000n }]);
+    const writer = t.app.get(MatchWriter, { strict: false });
+    const realSettle = writer.settle.bind(writer);
+    const spy = vi.spyOn(writer, 'settle').mockImplementation(async (...args) => {
+      await realSettle(...args); // writes the match, the posting and the outbox event...
+      throw new Error('crash before commit'); // ...then the transaction rolls back
+    });
+
+    await expect(t.matcher.runTenant(tenantId)).rejects.toThrow('crash before commit');
+    spy.mockRestore();
+
+    expect(await t.prisma.match.count({ where: { tenantId } })).toBe(0);
+    expect(await t.prisma.outboxEvent.count({ where: { tenantId, type: 'remittance.matched' } })).toBe(0);
+
+    expect((await t.matcher.runTenant(tenantId)).matched).toBe(1);
+    expect(await t.prisma.outboxEvent.count({ where: { tenantId, type: 'remittance.matched' } })).toBe(1);
+  });
+});

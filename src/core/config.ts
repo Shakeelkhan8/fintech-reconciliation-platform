@@ -10,6 +10,11 @@ const schema = z.object({
     .int()
     .positive()
     .default(20 * 1024 * 1024),
+  // Lets webhooks reach localhost and private networks. Only for local development and tests.
+  WEBHOOK_ALLOW_PRIVATE_URLS: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
 });
 
 export type AppConfig = z.infer<typeof schema>;

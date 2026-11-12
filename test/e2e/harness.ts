@@ -17,6 +17,7 @@ import { ExceptionsApiModule } from '../../src/exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-payments.module.js';
 import { LedgerApiModule } from '../../src/ledger/ledger.module.js';
 import { MatchWriterModule } from '../../src/matching/match-writer.js';
+import { WebhooksApiModule, WebhooksWorkerModule } from '../../src/webhooks/webhooks.module.js';
 import { MatchRunner } from '../../src/matching/match.runner.js';
 import { MatchingWorkerModule } from '../../src/matching/matching.module.js';
 
@@ -41,6 +42,7 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
     REDIS_URL: inject('redisUrl'),
     UPLOAD_DIR: uploadDir,
     MAX_UPLOAD_BYTES: String(MAX_UPLOAD_BYTES),
+    WEBHOOK_ALLOW_PRIVATE_URLS: 'true', // the test receiver listens on localhost
   });
 
   const moduleRef = await Test.createTestingModule({
@@ -50,7 +52,10 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
       ExpectedPaymentsApiModule,
       LedgerApiModule,
       ExceptionsApiModule,
-      ...(workers ? [IngestionWorkerModule, MatchingWorkerModule] : [RunnersOnlyModule]),
+      WebhooksApiModule,
+      ...(workers
+        ? [IngestionWorkerModule, MatchingWorkerModule, WebhooksWorkerModule]
+        : [RunnersOnlyModule]),
     ],
   }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: ['error', 'warn'] });
