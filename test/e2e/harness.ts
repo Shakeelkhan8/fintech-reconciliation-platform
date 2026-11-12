@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import { Module, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -6,16 +6,34 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import request from 'supertest';
 import { inject } from 'vitest';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { CoreModule } from '../../src/core/core.module.js';
+import { configureHttp } from '../../src/core/http.js';
 import { sha256 } from '../../src/core/hash.js';
 import { PrismaService } from '../../src/core/prisma.service.js';
 import { IngestionApiModule, IngestionWorkerModule } from '../../src/ingestion/ingestion.module.js';
 import { IngestionRunner } from '../../src/ingestion/ingestion.runner.js';
+import { ExceptionsApiModule } from '../../src/exceptions/exceptions.controller.js';
+import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-payments.module.js';
+import { LedgerApiModule, LedgerModule } from '../../src/ledger/ledger.module.js';
+import { MatchRunner } from '../../src/matching/match.runner.js';
+import { MatchingWorkerModule } from '../../src/matching/matching.module.js';
+
+/** The matcher without its queue consumer, so a test decides exactly when it runs. */
+@Module({
+  imports: [LedgerModule],
+  providers: [MatchRunner, IngestionRunner],
+  exports: [MatchRunner, IngestionRunner],
+})
+class RunnersOnlyModule {}
 
 export const MAX_UPLOAD_BYTES = 64 * 1024;
 
-/** API and worker in one process, against the Testcontainers Postgres and Redis. */
-export async function startApp() {
+/**
+ * API and (optionally) the queue workers in one process, against the Testcontainers
+ * Postgres and Redis. Without workers, jobs are enqueued but never consumed.
+ */
+export async function startApp({ workers = true }: { workers?: boolean } = {}) {
   const uploadDir = await mkdtemp(join(tmpdir(), 'recon-uploads-'));
   Object.assign(process.env, {
     DATABASE_URL: inject('databaseUrl'),
@@ -25,9 +43,17 @@ export async function startApp() {
   });
 
   const moduleRef = await Test.createTestingModule({
-    imports: [CoreModule, IngestionApiModule, IngestionWorkerModule],
+    imports: [
+      CoreModule,
+      IngestionApiModule,
+      ExpectedPaymentsApiModule,
+      LedgerApiModule,
+      ExceptionsApiModule,
+      ...(workers ? [IngestionWorkerModule, MatchingWorkerModule] : [RunnersOnlyModule]),
+    ],
   }).compile();
-  const app = moduleRef.createNestApplication({ logger: ['error', 'warn'] });
+  const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: ['error', 'warn'] });
+  configureHttp(app);
   await app.init();
 
   return {
@@ -35,6 +61,7 @@ export async function startApp() {
     uploadDir,
     prisma: app.get(PrismaService),
     runner: app.get(IngestionRunner),
+    matcher: app.get(MatchRunner),
     close: async () => {
       await app.close();
       await rm(uploadDir, { recursive: true, force: true });
@@ -79,4 +106,56 @@ export const HEADER =
 /** courier_a CSV with the two title lines; `title` varies the bytes without changing rows. */
 export function courierA(lines: string[], title = 'Courier A statement'): string {
   return [title, 'Merchant: Demo', HEADER, ...lines].join('\n') + '\n';
+}
+
+export function api(app: INestApplication, auth: string) {
+  const http = () => request(app.getHttpServer());
+  return {
+    expected: (items: object[]) =>
+      http().post('/v1/expected-payments').set('Authorization', auth).send({ items }),
+    balance: (code: string) =>
+      http()
+        .get(`/v1/ledger/accounts/${encodeURIComponent(code)}/balance`)
+        .set('Authorization', auth),
+    exceptions: (query = '') => http().get(`/v1/exceptions${query}`).set('Authorization', auth),
+  };
+}
+
+export interface ExternalSeed {
+  reference: string | null;
+  gross: bigint;
+  fee?: bigint;
+  valueDate?: string;
+  currency?: string;
+  ageHours?: number;
+  counterparty?: string;
+}
+
+/** Inserts external rows straight into the DB, bypassing file parsing. Returns their ids. */
+export async function seedExternal(prisma: PrismaService, tenantId: string, rows: ExternalSeed[]) {
+  const file = await prisma.ingestionFile.create({
+    data: {
+      tenantId,
+      source: 'courier_a',
+      fileSha256: sha256(randomBytes(16)),
+      originalFilename: 'seed.csv',
+      sizeBytes: 1,
+      status: 'parsed',
+    },
+  });
+  const ids: string[] = [];
+  for (const r of rows) {
+    const fee = r.fee ?? 0n;
+    const [row] = await prisma.$queryRaw<{ id: string }[]>`
+      INSERT INTO external_transactions (tenant_id, file_id, source, natural_key, row_sha256, reference, counterparty,
+        gross_minor, fee_minor, net_minor, currency, value_date, raw, created_at)
+      VALUES (${tenantId}::uuid, ${file.id}::uuid, 'courier_a', ${randomBytes(8).toString('hex')},
+        ${sha256(randomBytes(8))}, ${r.reference}, ${r.counterparty ?? 'courier_a'},
+        ${r.gross.toString()}::bigint, ${fee.toString()}::bigint, ${(r.gross - fee).toString()}::bigint,
+        ${r.currency ?? 'PKR'}, ${r.valueDate ?? '2026-11-12'}::date, '{}'::jsonb,
+        now() - make_interval(hours => ${r.ageHours ?? 0}::int))
+      RETURNING id`;
+    ids.push(row.id);
+  }
+  return ids;
 }

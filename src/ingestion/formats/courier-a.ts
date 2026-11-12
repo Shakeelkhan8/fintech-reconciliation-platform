@@ -2,7 +2,7 @@ import type { Readable } from 'node:stream';
 import { CsvError, parse } from 'csv-parse';
 import { sha256 } from '../../core/hash.js';
 import { parseDmy } from './dates.js';
-import { parseMoneyMinor } from './money.js';
+import { parseMoneyMinor } from '../../core/money.js';
 import { FileFormatError, type ParseResult, type RowError } from './types.js';
 
 const COLUMNS = [

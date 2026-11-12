@@ -31,13 +31,14 @@ export class IngestionRunner {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async run(fileId: string): Promise<void> {
+  /** Returns the file's tenant so the caller can trigger matching. */
+  async run(fileId: string): Promise<{ tenantId: string }> {
     const file = await this.prisma.ingestionFile.findUnique({
       where: { id: fileId },
       select: { id: true, tenantId: true, source: true, fileSha256: true, status: true },
     });
     if (!file) throw new UnrecoverableError(`ingestion file ${fileId} not found`);
-    if (file.status === 'parsed') return;
+    if (file.status === 'parsed') return { tenantId: file.tenantId };
 
     const parser = PARSERS[file.source];
     if (!parser) throw new UnrecoverableError(`no parser for source ${file.source}`);
@@ -78,6 +79,7 @@ export class IngestionRunner {
     }
 
     await this.finalize(file, total, skipped);
+    return { tenantId: file.tenantId };
   }
 
   /** One DB transaction per chunk: rows and their row errors commit together. */
