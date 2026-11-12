@@ -41,6 +41,16 @@ npm run db:drift    # migrations vs schema.prisma (needs SHADOW_DATABASE_URL)
 
 **Pin Prisma 7.** npm's `latest` tag for `prisma` points at an 8.0 release candidate.
 
+## Evaluation
+
+A seeded generator builds orders and remittance files with labelled faults. The e2e suite runs the real pipeline on them and fails on any wrong match. To regenerate the report in `eval/reports/rules-baseline.md`:
+
+```bash
+WRITE_EVAL_REPORT=1 npm run test:e2e -- test/e2e/eval.e2e-spec.ts
+```
+
+Current rules-only baseline (seed 42, 400 lines): **0 wrong matches**, 73.3% matched automatically, the rest sent to exceptions.
+
 ## Release
 
 CI runs on every push to `main` and on every pull request. To release:
