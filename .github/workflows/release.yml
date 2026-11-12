@@ -1,9 +1,10 @@
 name: release
 
-# Cut a release: bump "version" in package.json, commit, then
+# Cut a release: bump "version" in package.json, commit, push to main, wait for CI
+# to pass, then
 #   git tag -s vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z
-# Images are pushed only for tags, not for every commit, to stay inside the free
-# GHCR storage for private packages.
+# Only a commit that already passed CI on main can be released. Images are pushed
+# only for tags, not every commit, to stay inside free GHCR private-package storage.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+*']
@@ -11,20 +12,27 @@ on:
 permissions: {}
 
 jobs:
-  verify:
-    permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
-
   publish:
-    needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write # create the GitHub release
       packages: write # push the image to GHCR
+      actions: read # read the CI result for the tagged commit
     steps:
       - uses: actions/checkout@v7
+
+      - name: Tagged commit must have passed CI on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(gh run list --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" \
+            --json conclusion -q '[.[] | select(.conclusion == "success")] | length')
+          if [ "$passed" -lt 1 ]; then
+            echo "::error::no successful ci run on main for $GITHUB_SHA; push to main and wait for CI first"
+            exit 1
+          fi
 
       - name: Tag must match package.json version
         run: |

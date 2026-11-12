@@ -42,7 +42,7 @@ npm run db:drift    # migrations vs schema.prisma (needs SHADOW_DATABASE_URL)
 
 CI runs on every push to `main` and on every pull request. To release:
 
-1. Bump `version` in `package.json` and commit.
+1. Bump `version` in `package.json`, commit, push to `main` and wait for CI to pass.
 2. Push a signed tag:
 
    ```bash
@@ -51,7 +51,7 @@ CI runs on every push to `main` and on every pull request. To release:
 
 The release workflow then:
 
-1. reruns all CI checks;
+1. checks that the tagged commit already passed CI on `main`;
 2. checks that the tag matches `package.json`;
 3. pushes `ghcr.io/shakeelkhan8/fintech-reconciliation-platform:X.Y.Z` (private);
 4. creates a GitHub release. `0.x` versions are marked as pre-releases.
