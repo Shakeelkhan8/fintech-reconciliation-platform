@@ -13,15 +13,16 @@ import { sha256 } from '../../src/core/hash.js';
 import { PrismaService } from '../../src/core/prisma.service.js';
 import { IngestionApiModule, IngestionWorkerModule } from '../../src/ingestion/ingestion.module.js';
 import { IngestionRunner } from '../../src/ingestion/ingestion.runner.js';
-import { ExceptionsApiModule } from '../../src/exceptions/exceptions.controller.js';
+import { ExceptionsApiModule } from '../../src/exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-payments.module.js';
-import { LedgerApiModule, LedgerModule } from '../../src/ledger/ledger.module.js';
+import { LedgerApiModule } from '../../src/ledger/ledger.module.js';
+import { MatchWriterModule } from '../../src/matching/match-writer.js';
 import { MatchRunner } from '../../src/matching/match.runner.js';
 import { MatchingWorkerModule } from '../../src/matching/matching.module.js';
 
 /** The matcher without its queue consumer, so a test decides exactly when it runs. */
 @Module({
-  imports: [LedgerModule],
+  imports: [MatchWriterModule],
   providers: [MatchRunner, IngestionRunner],
   exports: [MatchRunner, IngestionRunner],
 })

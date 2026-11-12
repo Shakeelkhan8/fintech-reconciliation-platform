@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { LedgerModule } from '../ledger/ledger.module.js';
+import { MatchWriterModule } from './match-writer.js';
 import { MatchTrigger } from './match-trigger.service.js';
 import { MatchProcessor } from './match.processor.js';
 import { MatchRunner } from './match.runner.js';
@@ -15,7 +15,7 @@ export class MatchTriggerModule {}
 
 /** Worker side: consumes the matching queue and owns the sweep. */
 @Module({
-  imports: [matchingQueue(), LedgerModule, MatchTriggerModule],
+  imports: [matchingQueue(), MatchWriterModule, MatchTriggerModule],
   providers: [MatchRunner, MatchProcessor],
   exports: [MatchRunner],
 })

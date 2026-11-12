@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { ExceptionType } from '../generated/prisma/enums.js';
-import { businessDateStart } from '../core/dates.js';
 import { formatMinor } from '../core/money.js';
 import { PrismaService } from '../core/prisma.service.js';
-import { LedgerService, type Posting, type TenantRef } from '../ledger/ledger.service.js';
+import type { TenantRef } from '../ledger/ledger.service.js';
+import { MatchWriter } from './match-writer.js';
 
 /** v0.1 constants; DESIGN.md plans them as per-tenant settings. */
 export const MATCH_WINDOW_DAYS = 14;
@@ -46,7 +46,7 @@ type Tx = Prisma.TransactionClient;
 export class MatchRunner {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly ledger: LedgerService,
+    private readonly writer: MatchWriter,
   ) {}
 
   /** Drains the tenant's due rows. Safe to run concurrently and repeatedly. */
@@ -144,33 +144,8 @@ export class MatchRunner {
     return this.deferOrGiveUp(tx, tenant, row);
   }
 
-  /**
-   * Dr bank (net) + Dr fees (fee) = Cr receivable (gross). The receivable posted when the
-   * expected payment was created is cleared to zero by this posting.
-   */
   private async match(tx: Tx, tenant: TenantRef, row: ExternalRow, paymentId: string, pass: 1 | 2) {
-    const posting: Posting = {
-      idempotencyKey: `match:${row.id}`,
-      kind: 'remittance_match',
-      occurredAt: businessDateStart(row.value_date),
-      entries: [
-        { account: 'bank', side: 'debit' as const, amountMinor: row.net_minor },
-        { account: `fees:${row.counterparty}`, side: 'debit' as const, amountMinor: row.fee_minor },
-        { account: `receivable:${row.counterparty}`, side: 'credit' as const, amountMinor: row.gross_minor },
-      ].filter((e) => e.amountMinor > 0n),
-    };
-    const ledgerTxId = (await this.ledger.postMany(tx, tenant, [posting])).get(posting.idempotencyKey)!;
-
-    await tx.$executeRaw`
-      INSERT INTO matches (tenant_id, external_transaction_id, expected_payment_id, pass, amount_minor, ledger_transaction_id)
-      VALUES (${tenant.id}::uuid, ${row.id}::uuid, ${paymentId}::uuid, ${pass}, ${row.gross_minor.toString()}::bigint,
-              ${ledgerTxId}::uuid)`;
-    await tx.$executeRaw`
-      UPDATE expected_payments SET status = 'reconciled', updated_at = now()
-      WHERE tenant_id = ${tenant.id}::uuid AND id = ${paymentId}::uuid`;
-    await tx.$executeRaw`
-      UPDATE external_transactions SET status = 'matched'
-      WHERE tenant_id = ${tenant.id}::uuid AND id = ${row.id}::uuid`;
+    await this.writer.apply(tx, tenant, row, paymentId, pass);
     return 'matched' as const;
   }
 
@@ -196,16 +171,7 @@ export class MatchRunner {
     paymentId: string | null,
     details: Record<string, unknown>,
   ): Promise<Outcome> {
-    await tx.$executeRaw`
-      INSERT INTO exceptions (tenant_id, type, external_transaction_id, expected_payment_id, details)
-      VALUES (${tenant.id}::uuid, ${type}::exception_type, ${row.id}::uuid, ${paymentId}::uuid,
-              ${JSON.stringify(details)}::jsonb)
-      ON CONFLICT (tenant_id, type, external_transaction_id)
-        WHERE status <> 'resolved' AND external_transaction_id IS NOT NULL
-      DO NOTHING`;
-    await tx.$executeRaw`
-      UPDATE external_transactions SET status = 'exception'
-      WHERE tenant_id = ${tenant.id}::uuid AND id = ${row.id}::uuid`;
+    await this.writer.openException(tx, tenant, row.id, type, paymentId, details);
     return 'exception';
   }
 }
