@@ -48,24 +48,28 @@ export class WebhookEndpointsController {
       throw new BadRequestException('webhook url must be a public address');
     }
 
-    const endpoint = await this.prisma.webhookEndpoint.create({
-      data: {
-        tenantId: tenant.id,
-        url: url.toString(),
-        secret: newSecret(),
-        eventTypes: [...new Set(parsed.data.event_types)],
-      },
-    });
+    const endpoint = await this.prisma.forTenant(tenant.id, (tx) =>
+      tx.webhookEndpoint.create({
+        data: {
+          tenantId: tenant.id,
+          url: url.toString(),
+          secret: newSecret(),
+          eventTypes: [...new Set(parsed.data.event_types)],
+        },
+      }),
+    );
     return { id: endpoint.id, url: endpoint.url, event_types: endpoint.eventTypes, secret: endpoint.secret };
   }
 
   @Get()
   async list(@CurrentTenant() tenant: TenantContext) {
-    const endpoints = await this.prisma.webhookEndpoint.findMany({
-      where: { tenantId: tenant.id, active: true },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, url: true, eventTypes: true, createdAt: true },
-    });
+    const endpoints = await this.prisma.forTenant(tenant.id, (tx) =>
+      tx.webhookEndpoint.findMany({
+        where: { tenantId: tenant.id, active: true },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, url: true, eventTypes: true, createdAt: true },
+      }),
+    );
     return { items: endpoints };
   }
 
@@ -73,10 +77,12 @@ export class WebhookEndpointsController {
   @HttpCode(204)
   async remove(@CurrentTenant() tenant: TenantContext, @Param('id') id: string) {
     if (!z.uuid().safeParse(id).success) throw new NotFoundException();
-    const { count } = await this.prisma.webhookEndpoint.updateMany({
-      where: { id, tenantId: tenant.id, active: true },
-      data: { active: false },
-    });
+    const { count } = await this.prisma.forTenant(tenant.id, (tx) =>
+      tx.webhookEndpoint.updateMany({
+        where: { id, tenantId: tenant.id, active: true },
+        data: { active: false },
+      }),
+    );
     if (count === 0) throw new NotFoundException();
   }
 }

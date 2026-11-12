@@ -102,27 +102,32 @@ export class ExceptionsController {
     const { status, type, limit, cursor } = parse(query, raw);
     const after = cursor ? decodeCursor(cursor) : null;
 
-    const rows = await this.prisma.reconException.findMany({
-      where: {
-        tenantId: tenant.id,
-        ...(status && { status }),
-        ...(type && { type }),
-        ...(after && {
-          OR: [{ createdAt: { lt: after.createdAt } }, { createdAt: after.createdAt, id: { lt: after.id } }],
-        }),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: limit + 1,
-      select: {
-        id: true,
-        type: true,
-        status: true,
-        externalTransactionId: true,
-        expectedPaymentId: true,
-        details: true,
-        createdAt: true,
-      },
-    });
+    const rows = await this.prisma.forTenant(tenant.id, (tx) =>
+      tx.reconException.findMany({
+        where: {
+          tenantId: tenant.id,
+          ...(status && { status }),
+          ...(type && { type }),
+          ...(after && {
+            OR: [
+              { createdAt: { lt: after.createdAt } },
+              { createdAt: after.createdAt, id: { lt: after.id } },
+            ],
+          }),
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        select: {
+          id: true,
+          type: true,
+          status: true,
+          externalTransactionId: true,
+          expectedPaymentId: true,
+          details: true,
+          createdAt: true,
+        },
+      }),
+    );
 
     const page = rows.slice(0, limit);
     const last = page.at(-1);

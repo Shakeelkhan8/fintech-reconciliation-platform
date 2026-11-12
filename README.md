@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: outbox + webhooks.** Implemented so far:
+**Status: row-level security.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - An expected payments API.
@@ -18,6 +18,9 @@ and posts every match to an append-only double-entry ledger.
 - Signed outbound webhooks: `remittance.matched`, `exception.opened`, `exception.resolved`.
   - Each event is written in the same transaction as the change it describes, so an event exists only if the change committed.
   - Delivery is at-least-once, with Standard Webhooks signatures and SSRF protection.
+- Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
+  limits the API's database role to the current tenant's rows. A query that forgets its filter still
+  cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
 
 All input formats are **synthetic**, invented for this project.
 
@@ -25,13 +28,20 @@ All input formats are **synthetic**, invented for this project.
 
 ```bash
 docker compose up -d --build
-docker compose exec api node dist/cli/create-tenant.js "Demo Merchant" PKR   # prints an API key once
+docker compose exec worker node dist/cli/create-tenant.js "Demo Merchant" PKR   # prints an API key once
 curl -H "Authorization: Bearer <key>" -F source=courier_a \
      -F file=@fixtures/formats/courier_a/sample.csv http://localhost:3000/v1/ingestions
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ingestions/<id>
 curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/expected-payments      -d '{"items":[{"order_ref":"ORD-55821","counterparty":"courier_a","amount":"3450.00","currency":"PKR","expected_date":"2026-11-05"}]}'
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ledger/accounts/receivable:courier_a/balance
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/exceptions
+```
+
+The API connects as `recon_api`, which `docker/postgres-init` creates when the database volume is
+first initialised. A volume created before that needs the login added once:
+
+```bash
+docker compose exec postgres psql -U recon -d recon -c "ALTER ROLE recon_api LOGIN PASSWORD 'recon_api'"
 ```
 
 ## Develop
@@ -44,6 +54,8 @@ docker compose up -d postgres redis && cp .env.example .env && npx prisma migrat
 npm test            # unit
 npm run test:e2e    # real Postgres + Redis via Testcontainers
 npm run db:drift    # migrations vs schema.prisma (needs SHADOW_DATABASE_URL)
+DATABASE_URL=postgresql://recon_api:recon_api@localhost:5432/recon npm run dev:api   # the API, as recon_api
+npm run dev:worker  # the worker, as the table owner from .env
 ```
 
 **Pin Prisma 7.** npm's `latest` tag for `prisma` points at an 8.0 release candidate.

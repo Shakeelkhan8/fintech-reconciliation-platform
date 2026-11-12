@@ -31,13 +31,12 @@ export class ApiKeyGuard implements CanActivate {
     const match = BEARER.exec(req.headers.authorization ?? '');
     if (!match) throw new UnauthorizedException();
 
-    const key = await this.prisma.apiKey.findUnique({
-      where: { keySha256: sha256(match[1]) },
-      select: { id: true, revokedAt: true, tenant: { select: { id: true, currency: true } } },
-    });
-    if (!key || key.revokedAt) throw new UnauthorizedException();
+    // A database function, because the API's role cannot read api_keys before it knows the tenant.
+    const [key] = await this.prisma.$queryRaw<{ api_key_id: string; tenant_id: string; currency: string }[]>`
+      SELECT api_key_id, tenant_id, currency FROM api_key_lookup(${sha256(match[1])})`;
+    if (!key) throw new UnauthorizedException();
 
-    req.tenant = { ...key.tenant, apiKeyId: key.id };
+    req.tenant = { id: key.tenant_id, currency: key.currency, apiKeyId: key.api_key_id };
     return true;
   }
 }

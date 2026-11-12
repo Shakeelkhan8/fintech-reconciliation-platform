@@ -261,7 +261,7 @@ describe('matcher under concurrency', () => {
     // the other arrives (or 500 ms pass). With the candidate row lock, the second runner is
     // blocked on that lock and never arrives, so the first goes ahead alone. Without the
     // lock, both arrive and both try to reconcile the same payment.
-    const ledger = t.app.get(LedgerService, { strict: false });
+    const ledger = t.worker.get(LedgerService, { strict: false });
     const realPost = ledger.postMany.bind(ledger);
     let arrived = 0;
     let release!: () => void;
@@ -395,7 +395,7 @@ describe('pass 3: one parcel for several orders', () => {
     ]);
 
     // Same forced overlap as the pass 2 race: without the row locks both would reach the writer.
-    const writer = t.app.get(MatchWriter, { strict: false });
+    const writer = t.worker.get(MatchWriter, { strict: false });
     const realSettle = writer.settle.bind(writer);
     let arrived = 0;
     let release!: () => void;
@@ -454,7 +454,7 @@ describe('outbox', () => {
     const { tenantId, http } = await tenantWithApi();
     await http.expected([expected('ORD-1', '50.00')]);
     await seedExternal(t.prisma, tenantId, [{ reference: 'ORD-1', gross: 5000n }]);
-    const writer = t.app.get(MatchWriter, { strict: false });
+    const writer = t.worker.get(MatchWriter, { strict: false });
     const realSettle = writer.settle.bind(writer);
     const spy = vi.spyOn(writer, 'settle').mockImplementation(async (...args) => {
       await realSettle(...args); // writes the match, the posting and the outbox event...
