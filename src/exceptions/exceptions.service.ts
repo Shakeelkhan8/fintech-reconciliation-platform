@@ -10,6 +10,7 @@ import type { TenantContext } from '../auth/api-key.guard.js';
 import { formatMinor } from '../core/money.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { MatchWriter } from '../matching/match-writer.js';
+import { addOutboxEvent } from '../webhooks/outbox.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -138,6 +139,12 @@ export class ExceptionsService {
               expected_payment_id = ${paymentId}::uuid
           WHERE tenant_id = ${tenant.id}::uuid AND id = ${id}::uuid`;
         await this.event(tx, tenant, id, 'resolved', actor, exc.status, 'resolved', eventDetails);
+        await addOutboxEvent(tx, tenant.id, 'exception.resolved', {
+          exception_id: id,
+          type: exc.type,
+          actor,
+          ...eventDetails,
+        });
       },
       { timeout: 15_000 },
     );

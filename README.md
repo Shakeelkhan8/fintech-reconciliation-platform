@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: pass 3 (combined parcels and returns).** Implemented so far:
+**Status: outbox + webhooks.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - An expected payments API.
@@ -15,6 +15,9 @@ and posts every match to an append-only double-entry ledger.
 - Returned-parcel charges are posted automatically.
 - A double-entry ledger whose zero-sum and append-only rules are enforced by Postgres.
 - An exception queue (list, assign, resolve) with an append-only audit trail.
+- Signed outbound webhooks: `remittance.matched`, `exception.opened`, `exception.resolved`.
+  - Each event is written in the same transaction as the change it describes, so an event exists only if the change committed.
+  - Delivery is at-least-once, with Standard Webhooks signatures and SSRF protection.
 
 All input formats are **synthetic**, invented for this project.
 

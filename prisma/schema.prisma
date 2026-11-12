@@ -108,6 +108,8 @@ model Tenant {
   matches              Match[]
   exceptions           ReconException[]
   exceptionEvents      ExceptionEvent[]
+  outboxEvents         OutboxEvent[]
+  webhookEndpoints     WebhookEndpoint[]
 
   @@map("tenants")
 }
@@ -345,4 +347,36 @@ model ExceptionEvent {
 
   @@index([tenantId, exceptionId, id])
   @@map("exception_events")
+}
+
+/// Written in the same transaction as the change it describes; the relay publishes it.
+model OutboxEvent {
+  id          BigInt    @id @default(autoincrement())
+  tenantId    String    @map("tenant_id") @db.Uuid
+  eventId     String    @unique @default(dbgenerated("gen_random_uuid()")) @map("event_id") @db.Uuid
+  type        String
+  payload     Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@map("outbox_events")
+}
+
+model WebhookEndpoint {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId   String   @map("tenant_id") @db.Uuid
+  url        String
+  /// Needed in plain form to sign deliveries.
+  secret     String
+  /// Empty means every event type.
+  eventTypes String[] @map("event_types")
+  active     Boolean  @default(true)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, active])
+  @@map("webhook_endpoints")
 }

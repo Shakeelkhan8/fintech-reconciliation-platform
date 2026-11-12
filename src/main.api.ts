@@ -9,9 +9,17 @@ import { ExceptionsApiModule } from './exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from './expected-payments/expected-payments.module.js';
 import { IngestionApiModule } from './ingestion/ingestion.module.js';
 import { LedgerApiModule } from './ledger/ledger.module.js';
+import { WebhooksApiModule } from './webhooks/webhooks.module.js';
 
 @Module({
-  imports: [CoreModule, IngestionApiModule, ExpectedPaymentsApiModule, LedgerApiModule, ExceptionsApiModule],
+  imports: [
+    CoreModule,
+    IngestionApiModule,
+    ExpectedPaymentsApiModule,
+    LedgerApiModule,
+    ExceptionsApiModule,
+    WebhooksApiModule,
+  ],
 })
 export class ApiModule {}
 

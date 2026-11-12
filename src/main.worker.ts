@@ -4,8 +4,9 @@ import { NestFactory } from '@nestjs/core';
 import { CoreModule } from './core/core.module.js';
 import { IngestionWorkerModule } from './ingestion/ingestion.module.js';
 import { MatchingWorkerModule } from './matching/matching.module.js';
+import { WebhooksWorkerModule } from './webhooks/webhooks.module.js';
 
-@Module({ imports: [CoreModule, IngestionWorkerModule, MatchingWorkerModule] })
+@Module({ imports: [CoreModule, IngestionWorkerModule, MatchingWorkerModule, WebhooksWorkerModule] })
 export class WorkerModule {}
 
 // No HTTP server. SIGTERM closes the BullMQ worker, which waits for the active job.

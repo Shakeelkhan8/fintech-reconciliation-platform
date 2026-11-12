@@ -3,7 +3,9 @@ import type { Prisma } from '../generated/prisma/client.js';
 import type { ExceptionType } from '../generated/prisma/enums.js';
 import { businessDateStart } from '../core/dates.js';
 import { LedgerModule } from '../ledger/ledger.module.js';
+import { formatMinor } from '../core/money.js';
 import { LedgerService, type Posting, type TenantRef } from '../ledger/ledger.service.js';
+import { addOutboxEvent } from '../webhooks/outbox.js';
 
 type Tx = Prisma.TransactionClient;
 
@@ -95,6 +97,25 @@ export class MatchWriter {
     await tx.$executeRaw`
       UPDATE external_transactions SET status = 'matched'
       WHERE tenant_id = ${tenant.id}::uuid AND id = ${line.id}::uuid`;
+
+    const orders = await tx.$queryRaw<{ id: string; order_ref: string }[]>`
+      SELECT id, order_ref FROM expected_payments
+      WHERE tenant_id = ${tenant.id}::uuid AND id = ANY(${paymentIds}::uuid[])`;
+    const orderRefs = new Map(orders.map((o) => [o.id, o.order_ref]));
+    await addOutboxEvent(tx, tenant.id, 'remittance.matched', {
+      line_id: line.id,
+      pass,
+      counterparty: line.counterparty,
+      gross: formatMinor(line.gross_minor),
+      fee: formatMinor(line.fee_minor),
+      net: formatMinor(line.net_minor),
+      ledger_transaction_id: ledgerTxId,
+      orders: allocations.map((a) => ({
+        expected_payment_id: a.paymentId,
+        order_ref: orderRefs.get(a.paymentId),
+        amount: formatMinor(a.amountMinor),
+      })),
+    });
     return ledgerTxId;
   }
 
@@ -138,6 +159,13 @@ export class MatchWriter {
         INSERT INTO exception_events (tenant_id, exception_id, action, actor, to_status, details)
         VALUES (${tenant.id}::uuid, ${created.id}::uuid, 'opened', ${SYSTEM_ACTOR}, 'open',
                 ${JSON.stringify({ type, ...details })}::jsonb)`;
+      await addOutboxEvent(tx, tenant.id, 'exception.opened', {
+        exception_id: created.id,
+        type,
+        line_id: lineId,
+        expected_payment_id: paymentId,
+        details,
+      });
     }
     await tx.$executeRaw`
       UPDATE external_transactions SET status = 'exception'
