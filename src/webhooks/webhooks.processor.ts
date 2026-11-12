@@ -3,6 +3,7 @@ import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullm
 import { UnrecoverableError, type Job, type Queue } from 'bullmq';
 import { APP_CONFIG, type AppConfig } from '../core/config.js';
 import { PrismaService } from '../core/prisma.service.js';
+import { jobTraceId } from '../core/tracing.js';
 import { DeliveryError, postJson, sign } from './delivery.js';
 import {
   deliveryJobId,
@@ -46,8 +47,10 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
   /** Turns unpublished events into one delivery job per subscribed endpoint. Returns the batch size. */
   private async relayBatch(): Promise<number> {
     return this.prisma.$transaction(async (tx) => {
-      const events = await tx.$queryRaw<{ id: bigint; event_id: string; tenant_id: string; type: string }[]>`
-        SELECT id, event_id, tenant_id, type FROM outbox_events
+      const events = await tx.$queryRaw<
+        { id: bigint; event_id: string; tenant_id: string; type: string; trace_context: string | null }[]
+      >`
+        SELECT id, event_id, tenant_id, type, trace_context FROM outbox_events
         WHERE published_at IS NULL
         ORDER BY id
         LIMIT ${RELAY_BATCH}
@@ -65,7 +68,11 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
           .map((ep) => ({
             name: 'deliver',
             data: { kind: 'deliver' as const, eventId: event.event_id, endpointId: ep.id },
-            opts: { jobId: deliveryJobId(event.event_id, ep.id) },
+            opts: {
+              jobId: deliveryJobId(event.event_id, ep.id),
+              // Join the trace of the change, not of this timer-driven relay run.
+              telemetry: event.trace_context ? { metadata: event.trace_context } : { omitContext: true },
+            },
           })),
       );
       if (jobs.length > 0) await this.queue.addBulk(jobs);
@@ -118,7 +125,7 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
     if (!job || job.data.kind !== 'deliver') return;
     const final = err.name === 'UnrecoverableError' || job.attemptsMade >= (job.opts.attempts ?? 1);
     this.logger.warn(
-      `webhook delivery failed event=${job.data.eventId} endpoint=${job.data.endpointId} attempt=${job.attemptsMade} final=${final}: ${err.message}`,
+      `webhook delivery failed event=${job.data.eventId} endpoint=${job.data.endpointId} attempt=${job.attemptsMade} final=${final} trace=${jobTraceId(job)}: ${err.message}`,
     );
   }
 }

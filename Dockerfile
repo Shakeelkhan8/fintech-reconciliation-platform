@@ -19,4 +19,4 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json ./
 USER node
-CMD ["node", "dist/main.api.js"]
+CMD ["node", "--import", "./dist/tracing.js", "dist/main.api.js"]

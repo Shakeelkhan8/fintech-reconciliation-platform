@@ -2,6 +2,7 @@ import { Logger, type OnModuleInit } from '@nestjs/common';
 import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job, Queue } from 'bullmq';
 import { PrismaService } from '../core/prisma.service.js';
+import { jobTraceId } from '../core/tracing.js';
 import { MatchTrigger } from './match-trigger.service.js';
 import { MatchRunner } from './match.runner.js';
 import { MATCHING_QUEUE, SWEEP_EVERY_MS, SWEEP_SCHEDULER_ID, type MatchJobData } from './matching.queue.js';
@@ -40,7 +41,7 @@ export class MatchProcessor extends WorkerHost implements OnModuleInit {
     const counts = await this.runner.runTenant(job.data.tenantId);
     if (Object.values(counts).some((n) => n > 0)) {
       this.logger.log(
-        `match run tenant=${job.data.tenantId} job=${job.id} matched=${counts.matched} exception=${counts.exception} deferred=${counts.deferred} posted=${counts.posted}`,
+        `match run tenant=${job.data.tenantId} job=${job.id} trace=${jobTraceId(job)} matched=${counts.matched} exception=${counts.exception} deferred=${counts.deferred} posted=${counts.posted}`,
       );
     }
   }
