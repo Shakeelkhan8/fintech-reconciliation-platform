@@ -26,6 +26,7 @@ describe('generateScenario', () => {
         'unknown_order',
         'typo_reference',
         'ambiguous',
+        'combined_parcel',
       ]),
     );
 

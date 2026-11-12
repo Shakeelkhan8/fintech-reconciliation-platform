@@ -23,6 +23,7 @@ const query = z.object({
       'amount_mismatch',
       'already_reconciled',
       'unsupported_line',
+      'returned_order',
     ])
     .optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),

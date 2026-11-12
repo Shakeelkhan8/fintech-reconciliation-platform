@@ -16,7 +16,12 @@ export interface LineForMatch {
   value_date: string;
 }
 
-export type MatchPass = 0 | 1 | 2; // 0 = manual
+export type MatchPass = 0 | 1 | 2 | 3; // 0 = manual
+
+export interface Allocation {
+  paymentId: string;
+  amountMinor: bigint;
+}
 
 export const SYSTEM_ACTOR = 'system:matcher';
 
@@ -25,15 +30,42 @@ export const SYSTEM_ACTOR = 'system:matcher';
 export class MatchWriter {
   constructor(private readonly ledger: LedgerService) {}
 
-  /** Dr bank + Dr fees [+ Dr write-off] = Cr receivable. Returns the ledger transaction id. */
-  async apply(
+  /** One line settles one payment. Returns the ledger transaction id. */
+  apply(
     tx: Tx,
     tenant: TenantRef,
     line: LineForMatch,
     paymentId: string,
     pass: MatchPass,
     shortfallMinor = 0n,
+  ) {
+    return this.settle(
+      tx,
+      tenant,
+      line,
+      [{ paymentId, amountMinor: line.gross_minor }],
+      pass,
+      shortfallMinor,
+    );
+  }
+
+  /**
+   * Dr bank + Dr fees [+ Dr write-off] = Cr receivable, as one posting for the line, plus
+   * one match row per payment. The allocations must add up to the line's gross.
+   */
+  async settle(
+    tx: Tx,
+    tenant: TenantRef,
+    line: LineForMatch,
+    allocations: Allocation[],
+    pass: MatchPass,
+    shortfallMinor = 0n,
   ): Promise<string> {
+    const allocated = allocations.reduce((sum, a) => sum + a.amountMinor, 0n);
+    if (allocated !== line.gross_minor) {
+      throw new Error(`line ${line.id}: allocations ${allocated} do not add up to gross ${line.gross_minor}`);
+    }
+
     const posting: Posting = {
       idempotencyKey: `match:${line.id}`,
       kind: pass === 0 ? 'manual_match' : 'remittance_match',
@@ -50,18 +82,38 @@ export class MatchWriter {
       ].filter((e) => e.amountMinor > 0n),
     };
     const ledgerTxId = (await this.ledger.postMany(tx, tenant, [posting])).get(posting.idempotencyKey)!;
+    const paymentIds = allocations.map((a) => a.paymentId);
 
     await tx.$executeRaw`
       INSERT INTO matches (tenant_id, external_transaction_id, expected_payment_id, pass, amount_minor, ledger_transaction_id)
-      VALUES (${tenant.id}::uuid, ${line.id}::uuid, ${paymentId}::uuid, ${pass}, ${line.gross_minor.toString()}::bigint,
-              ${ledgerTxId}::uuid)`;
+      SELECT ${tenant.id}::uuid, ${line.id}::uuid, t.payment_id, ${pass}, t.amount, ${ledgerTxId}::uuid
+      FROM unnest(${paymentIds}::uuid[], ${allocations.map((a) => a.amountMinor.toString())}::bigint[])
+        AS t(payment_id, amount)`;
     await tx.$executeRaw`
       UPDATE expected_payments SET status = 'reconciled', updated_at = now()
-      WHERE tenant_id = ${tenant.id}::uuid AND id = ${paymentId}::uuid`;
+      WHERE tenant_id = ${tenant.id}::uuid AND id = ANY(${paymentIds}::uuid[])`;
     await tx.$executeRaw`
       UPDATE external_transactions SET status = 'matched'
       WHERE tenant_id = ${tenant.id}::uuid AND id = ${line.id}::uuid`;
     return ledgerTxId;
+  }
+
+  /** A returned parcel: the courier keeps the RTO charge. Dr rto:<counterparty> / Cr bank. */
+  async postReturnCharge(tx: Tx, tenant: TenantRef, line: LineForMatch): Promise<void> {
+    await this.ledger.postMany(tx, tenant, [
+      {
+        idempotencyKey: `rto:${line.id}`,
+        kind: 'rto_charge',
+        occurredAt: businessDateStart(line.value_date),
+        entries: [
+          { account: `rto:${line.counterparty}`, side: 'debit', amountMinor: line.fee_minor },
+          { account: 'bank', side: 'credit', amountMinor: line.fee_minor },
+        ],
+      },
+    ]);
+    await tx.$executeRaw`
+      UPDATE external_transactions SET status = 'posted'
+      WHERE tenant_id = ${tenant.id}::uuid AND id = ${line.id}::uuid`;
   }
 
   /** A DB constraint allows one unresolved exception per (type, line), so re-runs never duplicate it. */

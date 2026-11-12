@@ -21,20 +21,22 @@ async function ingest(auth: string, csv: string) {
 }
 
 async function actualOutcomes(tenantId: string): Promise<Map<string, Actual>> {
+  // A combined parcel settles several orders; they are listed sorted, comma-separated.
   const rows = await t.prisma.$queryRaw<
-    { natural_key: string; status: string; order_ref: string | null; type: string | null }[]
+    { natural_key: string; status: string; order_refs: string | null; type: string | null }[]
   >`
-    SELECT e.natural_key, e.status, p.order_ref, x.type::text AS type
+    SELECT e.natural_key, e.status, x.type::text AS type,
+           (SELECT string_agg(p.order_ref, ',' ORDER BY p.order_ref)
+              FROM matches m JOIN expected_payments p ON p.id = m.expected_payment_id
+             WHERE m.external_transaction_id = e.id) AS order_refs
     FROM external_transactions e
-    LEFT JOIN matches m ON m.external_transaction_id = e.id
-    LEFT JOIN expected_payments p ON p.id = m.expected_payment_id
     LEFT JOIN exceptions x ON x.external_transaction_id = e.id
     WHERE e.tenant_id = ${tenantId}::uuid`;
   return new Map(
     rows.map((r) => [
       r.natural_key,
       r.status === 'matched'
-        ? { outcome: 'match', orderRef: r.order_ref! }
+        ? { outcome: 'match', orderRef: r.order_refs! }
         : r.status === 'exception'
           ? { outcome: 'exception', type: r.type! }
           : { outcome: 'pending' },

@@ -38,9 +38,9 @@ export class MatchProcessor extends WorkerHost implements OnModuleInit {
     }
 
     const counts = await this.runner.runTenant(job.data.tenantId);
-    if (counts.matched + counts.exception + counts.deferred > 0) {
+    if (Object.values(counts).some((n) => n > 0)) {
       this.logger.log(
-        `match run tenant=${job.data.tenantId} job=${job.id} matched=${counts.matched} exception=${counts.exception} deferred=${counts.deferred}`,
+        `match run tenant=${job.data.tenantId} job=${job.id} matched=${counts.matched} exception=${counts.exception} deferred=${counts.deferred} posted=${counts.posted}`,
       );
     }
   }

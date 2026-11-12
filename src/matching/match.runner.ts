@@ -5,6 +5,7 @@ import { formatMinor } from '../core/money.js';
 import { PrismaService } from '../core/prisma.service.js';
 import type { TenantRef } from '../ledger/ledger.service.js';
 import { MatchWriter } from './match-writer.js';
+import { splitReferences } from './references.js';
 
 /** v0.1 constants; DESIGN.md plans them as per-tenant settings. */
 export const MATCH_WINDOW_DAYS = 14;
@@ -12,7 +13,7 @@ export const UNMATCHED_GRACE_HOURS = 72;
 export const RETRY_AFTER_MINUTES = 15;
 const MAX_ROWS_PER_RUN = 5_000;
 
-export type Outcome = 'matched' | 'exception' | 'deferred';
+export type Outcome = 'matched' | 'exception' | 'deferred' | 'posted';
 
 interface ExternalRow {
   id: string;
@@ -43,7 +44,7 @@ export class MatchRunner {
 
   /** Drains the tenant's due rows. Safe to run concurrently and repeatedly. */
   async runTenant(tenantId: string): Promise<Record<Outcome, number>> {
-    const counts: Record<Outcome, number> = { matched: 0, exception: 0, deferred: 0 };
+    const counts: Record<Outcome, number> = { matched: 0, exception: 0, deferred: 0, posted: 0 };
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       select: { id: true, currency: true },
@@ -72,12 +73,15 @@ export class MatchRunner {
           FOR UPDATE SKIP LOCKED`;
         if (!row) return null;
 
-        if (row.currency !== tenant.currency || row.gross_minor <= 0n || row.net_minor < 0n) {
+        if (row.currency !== tenant.currency) {
           return this.openException(tx, tenant, row, 'unsupported_line', null, {
-            reason:
-              row.currency !== tenant.currency
-                ? `currency ${row.currency} is not the tenant currency ${tenant.currency}`
-                : 'zero gross or negative net (returns and fee-only lines are pass 3)',
+            reason: `currency ${row.currency} is not the tenant currency ${tenant.currency}`,
+          });
+        }
+        if (row.gross_minor === 0n && row.fee_minor > 0n) return this.returnedParcel(tx, tenant, row);
+        if (row.gross_minor <= 0n || row.net_minor < 0n) {
+          return this.openException(tx, tenant, row, 'unsupported_line', null, {
+            reason: 'nothing collected and nothing charged, or fees above the collected amount',
           });
         }
 
@@ -97,8 +101,14 @@ export class MatchRunner {
         AND order_ref = ${row.reference}
       FOR UPDATE`;
 
-    // The order may simply not be loaded yet. Waiting beats matching it to another order.
-    if (!payment) return this.deferOrGiveUp(tx, tenant, row);
+    if (!payment) {
+      // One parcel for several orders ("ORD-1 / ORD-2"). The whole reference is tried
+      // first, so a real reference that contains a separator is never split.
+      const refs = splitReferences(row.reference!);
+      if (refs.length > 1) return this.pass3(tx, tenant, row, refs);
+      // The order may simply not be loaded yet. Waiting beats matching it to another order.
+      return this.deferOrGiveUp(tx, tenant, row);
+    }
     if (payment.status !== 'open') {
       return this.openException(tx, tenant, row, 'already_reconciled', payment.id, {
         expected_payment_status: payment.status,
@@ -112,6 +122,70 @@ export class MatchRunner {
       });
     }
     return this.match(tx, tenant, row, payment.id, 1);
+  }
+
+  /** Matches only if every order exists, is open, and the amounts add up exactly. */
+  private async pass3(tx: Tx, tenant: TenantRef, row: ExternalRow, refs: string[]): Promise<Outcome> {
+    const payments = await tx.$queryRaw<
+      { id: string; order_ref: string; amount_minor: bigint; currency: string; status: string }[]
+    >`
+      SELECT id, order_ref, amount_minor, currency, status FROM expected_payments
+      WHERE tenant_id = ${tenant.id}::uuid
+        AND counterparty = ${row.counterparty}
+        AND order_ref = ANY(${refs}::text[])
+      ORDER BY id
+      FOR UPDATE`;
+
+    if (payments.length < refs.length) return this.deferOrGiveUp(tx, tenant, row);
+
+    const closed = payments.filter((p) => p.status !== 'open');
+    if (closed.length > 0) {
+      return this.openException(tx, tenant, row, 'already_reconciled', closed[0].id, {
+        orders: refs,
+        already_closed: closed.map((p) => p.order_ref),
+      });
+    }
+
+    const total = payments.reduce((sum, p) => sum + p.amount_minor, 0n);
+    if (total !== row.gross_minor || payments.some((p) => p.currency !== row.currency)) {
+      return this.openException(tx, tenant, row, 'amount_mismatch', null, {
+        orders: refs,
+        expected: formatMinor(total),
+        remitted: formatMinor(row.gross_minor),
+        currency: row.currency,
+      });
+    }
+
+    await this.writer.settle(
+      tx,
+      tenant,
+      row,
+      payments.map((p) => ({ paymentId: p.id, amountMinor: p.amount_minor })),
+      3,
+    );
+    return 'matched';
+  }
+
+  /**
+   * Nothing collected, an RTO charge deducted. If the order is still expected, someone
+   * must cancel it, so it becomes an exception and nothing is posted.
+   */
+  private async returnedParcel(tx: Tx, tenant: TenantRef, row: ExternalRow): Promise<Outcome> {
+    if (row.reference !== null) {
+      const [payment] = await tx.$queryRaw<{ id: string; status: string }[]>`
+        SELECT id, status FROM expected_payments
+        WHERE tenant_id = ${tenant.id}::uuid
+          AND counterparty = ${row.counterparty}
+          AND order_ref = ${row.reference}
+        FOR UPDATE`;
+      if (payment?.status === 'open') {
+        return this.openException(tx, tenant, row, 'returned_order', payment.id, {
+          rto_charge: formatMinor(row.fee_minor),
+        });
+      }
+    }
+    await this.writer.postReturnCharge(tx, tenant, row);
+    return 'posted';
   }
 
   private async pass2(tx: Tx, tenant: TenantRef, row: ExternalRow): Promise<Outcome> {

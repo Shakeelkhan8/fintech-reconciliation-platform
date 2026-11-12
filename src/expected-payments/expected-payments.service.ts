@@ -4,6 +4,7 @@ import { businessDateStart } from '../core/dates.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { LedgerService, type Posting } from '../ledger/ledger.service.js';
 import { MatchTrigger } from '../matching/match-trigger.service.js';
+import { REFERENCE_SEPARATORS } from '../matching/references.js';
 
 export interface NewExpectedPayment {
   orderRef: string; // already upper(trim())
@@ -101,7 +102,8 @@ export class ExpectedPaymentsService {
               AND status = 'unmatched'
               AND next_attempt_at > now()
               AND counterparty = ANY(${[...new Set(inserted.map((r) => r.counterparty))]}::text[])
-              AND (reference IS NULL OR reference = ANY(${inserted.map((r) => r.order_ref)}::text[]))`;
+              AND (reference IS NULL
+                   OR regexp_split_to_array(reference, ${REFERENCE_SEPARATORS}) && ${inserted.map((r) => r.order_ref)}::text[])`;
         }
 
         return { created: inserted.length, unchanged: items.length - inserted.length };
