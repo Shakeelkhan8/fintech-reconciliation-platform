@@ -4,13 +4,15 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: milestone 1 (walking skeleton).** Implemented so far:
+**Status: milestone 2 (matching slice).** Implemented so far:
 
-- Upload of `courier_a` CSV files.
-- Idempotent ingestion, at the file level and the row level.
-- A ledger schema whose zero-sum and append-only rules are enforced by Postgres.
+- Upload of `courier_a` CSV files, with idempotent ingestion at the file level and the row level.
+- An expected payments API.
+- A conservative two-pass matcher. Pass 1 matches on reference + amount. Pass 2 matches on amount + date window, for lines without a reference, and only when exactly one candidate exists.
+- A double-entry ledger whose zero-sum and append-only rules are enforced by Postgres.
+- An exceptions list for everything the matcher refuses to guess.
 
-Matching, the exceptions API and the other formats are not built yet.
+Exception resolution and the other input formats are not built yet.
 
 All input formats are **synthetic**, invented for this project.
 
@@ -22,6 +24,9 @@ docker compose exec api node dist/cli/create-tenant.js "Demo Merchant" PKR   # p
 curl -H "Authorization: Bearer <key>" -F source=courier_a \
      -F file=@fixtures/formats/courier_a/sample.csv http://localhost:3000/v1/ingestions
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ingestions/<id>
+curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/expected-payments      -d '{"items":[{"order_ref":"ORD-55821","counterparty":"courier_a","amount":"3450.00","currency":"PKR","expected_date":"2026-11-05"}]}'
+curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ledger/accounts/receivable:courier_a/balance
+curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/exceptions
 ```
 
 ## Develop

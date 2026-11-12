@@ -39,6 +39,32 @@ enum ExternalTxStatus {
   @@map("external_tx_status")
 }
 
+enum ExpectedPaymentStatus {
+  open
+  reconciled
+  written_off
+
+  @@map("expected_payment_status")
+}
+
+enum ExceptionType {
+  unmatched_remittance
+  ambiguous_match
+  amount_mismatch
+  already_reconciled
+  unsupported_line
+
+  @@map("exception_type")
+}
+
+enum ExceptionStatus {
+  open
+  assigned
+  resolved
+
+  @@map("exception_status")
+}
+
 enum LedgerSide {
   debit
   credit
@@ -59,6 +85,9 @@ model Tenant {
   ledgerAccounts       LedgerAccount[]
   ledgerTransactions   LedgerTransaction[]
   ledgerEntries        LedgerEntry[]
+  expectedPayments     ExpectedPayment[]
+  matches              Match[]
+  exceptions           ReconException[]
 
   @@map("tenants")
 }
@@ -138,8 +167,10 @@ model ExternalTransaction {
   raw           Json
   createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  tenant Tenant        @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  file   IngestionFile @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  tenant     Tenant            @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  file       IngestionFile     @relation(fields: [tenantId, fileId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  match      Match?
+  exceptions ReconException[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, source, naturalKey])
@@ -175,6 +206,7 @@ model LedgerTransaction {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant     Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  match      Match?
   reverses   LedgerTransaction?  @relation("Reversal", fields: [tenantId, reversesId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   reversedBy LedgerTransaction[] @relation("Reversal")
   entries    LedgerEntry[]
@@ -200,4 +232,71 @@ model LedgerEntry {
   @@index([tenantId, accountId])
   @@index([tenantId, transactionId])
   @@map("ledger_entries")
+}
+
+model ExpectedPayment {
+  id           String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String                @map("tenant_id") @db.Uuid
+  orderRef     String                @map("order_ref")
+  counterparty String
+  amountMinor  BigInt                @map("amount_minor")
+  currency     String                @db.Char(3)
+  expectedDate DateTime              @map("expected_date") @db.Date
+  status       ExpectedPaymentStatus @default(open)
+  createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime              @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  match      Match?
+  exceptions ReconException[]
+
+  @@unique([tenantId, id])
+  @@unique([tenantId, counterparty, orderRef])
+  @@map("expected_payments")
+}
+
+/// v0.1 is one-to-one both ways; pass 3 (many-to-one) relaxes both unique keys.
+model Match {
+  id                    String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String   @map("tenant_id") @db.Uuid
+  externalTransactionId String   @map("external_transaction_id") @db.Uuid
+  expectedPaymentId     String   @map("expected_payment_id") @db.Uuid
+  pass                  Int      @db.SmallInt
+  amountMinor           BigInt   @map("amount_minor")
+  ledgerTransactionId   String   @map("ledger_transaction_id") @db.Uuid
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tenant              Tenant              @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  externalTransaction ExternalTransaction @relation(fields: [tenantId, externalTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  expectedPayment     ExpectedPayment     @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  ledgerTransaction   LedgerTransaction   @relation(fields: [tenantId, ledgerTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([tenantId, externalTransactionId])
+  @@unique([tenantId, expectedPaymentId])
+  @@unique([tenantId, ledgerTransactionId])
+  @@map("matches")
+}
+
+/// "Exception" collides with the JS global, hence the model name.
+model ReconException {
+  id                    String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId              String          @map("tenant_id") @db.Uuid
+  type                  ExceptionType
+  status                ExceptionStatus @default(open)
+  externalTransactionId String?         @map("external_transaction_id") @db.Uuid
+  expectedPaymentId     String?         @map("expected_payment_id") @db.Uuid
+  details               Json
+  assignee              String?
+  resolution            String?
+  resolvedAt            DateTime?       @map("resolved_at") @db.Timestamptz(6)
+  /// Millisecond precision on purpose: the list cursor round-trips it through a JS Date.
+  createdAt             DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt             DateTime        @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  tenant              Tenant               @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  externalTransaction ExternalTransaction? @relation(fields: [tenantId, externalTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  expectedPayment     ExpectedPayment?     @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([tenantId, status, createdAt])
+  @@map("exceptions")
 }

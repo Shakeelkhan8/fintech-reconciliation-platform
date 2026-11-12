@@ -1,5 +1,5 @@
 import { parseDmy } from '../../src/ingestion/formats/dates.js';
-import { MAX_ABS_MINOR, parseMoneyMinor } from '../../src/ingestion/formats/money.js';
+import { MAX_ABS_MINOR, parseMoneyMinor } from '../../src/core/money.js';
 
 describe('parseMoneyMinor', () => {
   it.each([

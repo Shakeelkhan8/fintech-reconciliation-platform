@@ -18,3 +18,10 @@ export function parseMoneyMinor(input: string): bigint | null {
   if (minor > MAX_ABS_MINOR) return null;
   return negative ? -minor : minor;
 }
+
+/** Minor units to a decimal string ("-1250.05"). The API never sends money as a JSON number. */
+export function formatMinor(minor: bigint): string {
+  const sign = minor < 0n ? '-' : '';
+  const abs = minor < 0n ? -minor : minor;
+  return `${sign}${abs / 100n}.${(abs % 100n).toString().padStart(2, '0')}`;
+}

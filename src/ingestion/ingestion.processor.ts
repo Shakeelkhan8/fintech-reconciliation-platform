@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job } from 'bullmq';
 import { PrismaService } from '../core/prisma.service.js';
+import { MatchTrigger } from '../matching/match-trigger.service.js';
 import { INGESTION_QUEUE, type IngestJobData } from './ingestion.queue.js';
 import { IngestionRunner } from './ingestion.runner.js';
 
@@ -12,12 +13,15 @@ export class IngestionProcessor extends WorkerHost {
   constructor(
     private readonly runner: IngestionRunner,
     private readonly prisma: PrismaService,
+    private readonly matchTrigger: MatchTrigger,
   ) {
     super();
   }
 
+  /** Also triggers matching on a no-op re-run, in case the first trigger was lost. */
   async process(job: Job<IngestJobData>): Promise<void> {
-    await this.runner.run(job.data.fileId);
+    const { tenantId } = await this.runner.run(job.data.fileId);
+    await this.matchTrigger.trigger(tenantId);
   }
 
   /** Marks the file failed only when BullMQ will not retry it again. */
@@ -25,9 +29,9 @@ export class IngestionProcessor extends WorkerHost {
   async onFailed(job: Job<IngestJobData> | undefined, err: Error): Promise<void> {
     if (!job) return;
     const final = err.name === 'UnrecoverableError' || job.attemptsMade >= (job.opts.attempts ?? 1);
+    // Plain text: Nest's console logger dropped structured objects in the container.
     this.logger.error(
-      { fileId: job.data.fileId, jobId: job.id, attempt: job.attemptsMade, final, err: err.message },
-      'ingestion job failed',
+      `ingestion job failed file=${job.data.fileId} job=${job.id} attempt=${job.attemptsMade} final=${final}: ${err.message}`,
     );
     if (!final) return;
     try {
@@ -36,7 +40,7 @@ export class IngestionProcessor extends WorkerHost {
         data: { status: 'failed', error: err.message.slice(0, 1000), updatedAt: new Date() },
       });
     } catch (updateErr) {
-      this.logger.error({ fileId: job.data.fileId, err: String(updateErr) }, 'could not mark file failed');
+      this.logger.error(`could not mark file failed file=${job.data.fileId}: ${String(updateErr)}`);
     }
   }
 }

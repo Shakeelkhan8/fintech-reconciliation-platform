@@ -4,6 +4,7 @@ import request from 'supertest';
 import { sha256 } from '../../src/core/hash.js';
 import { storedFilePath } from '../../src/ingestion/ingestion.paths.js';
 import {
+  api,
   courierA,
   createTenant,
   MAX_UPLOAD_BYTES,
@@ -292,5 +293,57 @@ describe('auth, tenant isolation and input limits', () => {
     expect((await upload(t.app, auth, Buffer.alloc(MAX_UPLOAD_BYTES + 1, 'a'))).status).toBe(413);
     expect((await http.get('/v1/ingestions/not-a-uuid').set('Authorization', auth)).status).toBe(400);
     expect(await t.prisma.ingestionFile.count({ where: { tenantId } })).toBe(0);
+  });
+});
+
+describe('full flow through the queues', () => {
+  it('upload + expected payments: the background worker matches all three lines and the receivable clears', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const http = api(t.app, auth);
+    const res = await upload(t.app, auth, SAMPLE);
+    await waitForStatus(t.app, auth, res.body.id);
+
+    const created = await http.expected([
+      {
+        order_ref: 'ORD-55821',
+        counterparty: 'courier_a',
+        amount: '3450.00',
+        currency: 'PKR',
+        expected_date: '2026-11-05',
+      },
+      {
+        order_ref: 'ORD-55822',
+        counterparty: 'courier_a',
+        amount: '1200.00',
+        currency: 'PKR',
+        expected_date: '2026-11-06',
+      },
+      // The sample's third line has no order ref: pass 2 matches it on amount and date.
+      {
+        order_ref: 'ORD-55823',
+        counterparty: 'courier_a',
+        amount: '2000.00',
+        currency: 'PKR',
+        expected_date: '2026-11-06',
+      },
+    ]);
+    expect(created.body).toEqual({ created: 3, unchanged: 0 });
+
+    const deadline = Date.now() + 20_000;
+    while ((await t.prisma.match.count({ where: { tenantId } })) < 3) {
+      if (Date.now() > deadline) throw new Error('worker did not match all lines in time');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    const passes = await t.prisma.match.findMany({
+      where: { tenantId },
+      select: { pass: true },
+      orderBy: { pass: 'asc' },
+    });
+    expect(passes.map((p) => p.pass)).toEqual([1, 1, 2]);
+    expect((await http.balance('receivable:courier_a')).body.balance).toBe('0.00');
+    // Net 3241.20 + 1026.00 + 1826.00 to the bank; fees 208.80 + 174.00 + 174.00. Together: gross 6650.00.
+    expect((await http.balance('bank')).body.balance).toBe('6093.20');
+    expect((await http.balance('fees:courier_a')).body.balance).toBe('556.80');
   });
 });
