@@ -38,50 +38,52 @@ export class IngestionService implements OnModuleInit {
     const fileSha256 = await sha256File(upload.path);
     await this.storeOnce(upload.path, storedFilePath(this.config.UPLOAD_DIR, tenantId, fileSha256));
 
-    const inserted = await this.prisma.$queryRaw<{ id: string }[]>`
-      INSERT INTO ingestion_files (tenant_id, source, file_sha256, original_filename, size_bytes)
-      VALUES (${tenantId}::uuid, ${source}::ingestion_source, ${fileSha256},
-              ${upload.originalname.slice(0, 255)}, ${upload.size})
-      ON CONFLICT (tenant_id, source, file_sha256) DO NOTHING
-      RETURNING id`;
+    const result = await this.prisma.forTenant(tenantId, async (tx): Promise<RegisterResult> => {
+      const inserted = await tx.$queryRaw<{ id: string }[]>`
+        INSERT INTO ingestion_files (tenant_id, source, file_sha256, original_filename, size_bytes)
+        VALUES (${tenantId}::uuid, ${source}::ingestion_source, ${fileSha256},
+                ${upload.originalname.slice(0, 255)}, ${upload.size})
+        ON CONFLICT (tenant_id, source, file_sha256) DO NOTHING
+        RETURNING id`;
+      if (inserted.length === 1) return { id: inserted[0].id, status: 'received', duplicate: false };
 
-    if (inserted.length === 1) {
-      await this.enqueue(inserted[0].id);
-      return { id: inserted[0].id, status: 'received', duplicate: false };
-    }
-
-    const existing = await this.prisma.ingestionFile.findUniqueOrThrow({
-      where: { tenantId_source_fileSha256: { tenantId, source, fileSha256 } },
-      select: { id: true, status: true },
+      const existing = await tx.ingestionFile.findUniqueOrThrow({
+        where: { tenantId_source_fileSha256: { tenantId, source, fileSha256 } },
+        select: { id: true, status: true },
+      });
+      return { id: existing.id, status: existing.status, duplicate: true };
     });
-    // Re-enqueue in case the first enqueue was lost; the job id makes it a no-op otherwise.
-    if (existing.status === 'received') await this.enqueue(existing.id);
-    return { id: existing.id, status: existing.status, duplicate: true };
+
+    // Also re-enqueues a duplicate still waiting, in case the first enqueue was lost; the job id makes it a no-op otherwise.
+    if (result.status === 'received') await this.enqueue(result.id);
+    return result;
   }
 
   async get(tenantId: string, id: string) {
-    const file = await this.prisma.ingestionFile.findFirst({
-      where: { id, tenantId },
-      select: {
-        id: true,
-        source: true,
-        originalFilename: true,
-        sizeBytes: true,
-        status: true,
-        rowsTotal: true,
-        rowsInserted: true,
-        rowsDuplicate: true,
-        rowsRejected: true,
-        rowsSkipped: true,
-        error: true,
-        createdAt: true,
-        rowErrors: {
-          select: { rowNumber: true, reason: true, details: true },
-          orderBy: { rowNumber: 'asc' },
-          take: 100,
+    const file = await this.prisma.forTenant(tenantId, (tx) =>
+      tx.ingestionFile.findFirst({
+        where: { id, tenantId },
+        select: {
+          id: true,
+          source: true,
+          originalFilename: true,
+          sizeBytes: true,
+          status: true,
+          rowsTotal: true,
+          rowsInserted: true,
+          rowsDuplicate: true,
+          rowsRejected: true,
+          rowsSkipped: true,
+          error: true,
+          createdAt: true,
+          rowErrors: {
+            select: { rowNumber: true, reason: true, details: true },
+            orderBy: { rowNumber: 'asc' },
+            take: 100,
+          },
         },
-      },
-    });
+      }),
+    );
     if (!file) throw new NotFoundException();
     return file;
   }

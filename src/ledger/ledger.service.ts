@@ -80,16 +80,17 @@ export class LedgerService {
   }
 
   async balance(tenantId: string, code: string) {
-    const rows = await this.prisma.$queryRaw<
-      { currency: string; debit_minor: bigint; credit_minor: bigint }[]
-    >`
-      SELECT a.currency,
-             coalesce(sum(e.amount_minor) FILTER (WHERE e.side = 'debit'), 0)::bigint AS debit_minor,
-             coalesce(sum(e.amount_minor) FILTER (WHERE e.side = 'credit'), 0)::bigint AS credit_minor
-      FROM ledger_accounts a
-      LEFT JOIN ledger_entries e ON e.tenant_id = a.tenant_id AND e.account_id = a.id
-      WHERE a.tenant_id = ${tenantId}::uuid AND a.code = ${code}
-      GROUP BY a.id, a.currency`;
+    const rows = await this.prisma.forTenant(
+      tenantId,
+      (tx) => tx.$queryRaw<{ currency: string; debit_minor: bigint; credit_minor: bigint }[]>`
+        SELECT a.currency,
+               coalesce(sum(e.amount_minor) FILTER (WHERE e.side = 'debit'), 0)::bigint AS debit_minor,
+               coalesce(sum(e.amount_minor) FILTER (WHERE e.side = 'credit'), 0)::bigint AS credit_minor
+        FROM ledger_accounts a
+        LEFT JOIN ledger_entries e ON e.tenant_id = a.tenant_id AND e.account_id = a.id
+        WHERE a.tenant_id = ${tenantId}::uuid AND a.code = ${code}
+        GROUP BY a.id, a.currency`,
+    );
     return rows[0] ?? null;
   }
 

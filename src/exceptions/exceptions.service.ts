@@ -60,7 +60,7 @@ export class ExceptionsService {
   ) {}
 
   async assign(tenant: TenantContext, id: string, assignee: string, actor: string) {
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.forTenant(tenant.id, async (tx) => {
       const exc = await this.lockException(tx, tenant.id, id);
       if (exc.status === 'resolved') throw new ConflictException('exception is already resolved');
       if (exc.status === 'assigned' && exc.assignee === assignee) return; // already in place
@@ -77,7 +77,8 @@ export class ExceptionsService {
   }
 
   async resolve(tenant: TenantContext, id: string, input: ResolveInput, actor: string) {
-    await this.prisma.$transaction(
+    await this.prisma.forTenant(
+      tenant.id,
       async (tx) => {
         const exc = await this.lockException(tx, tenant.id, id);
         if (exc.status === 'resolved') {
@@ -152,45 +153,47 @@ export class ExceptionsService {
   }
 
   async get(tenantId: string, id: string) {
-    const exc = await this.prisma.reconException.findFirst({
-      where: { tenantId, id },
-      select: {
-        id: true,
-        type: true,
-        status: true,
-        assignee: true,
-        resolution: true,
-        resolutionNote: true,
-        resolvedAt: true,
-        details: true,
-        createdAt: true,
-        expectedPaymentId: true,
-        externalTransaction: {
-          select: {
-            id: true,
-            status: true,
-            counterparty: true,
-            reference: true,
-            grossMinor: true,
-            feeMinor: true,
-            netMinor: true,
-            currency: true,
-            valueDate: true,
+    const exc = await this.prisma.forTenant(tenantId, (tx) =>
+      tx.reconException.findFirst({
+        where: { tenantId, id },
+        select: {
+          id: true,
+          type: true,
+          status: true,
+          assignee: true,
+          resolution: true,
+          resolutionNote: true,
+          resolvedAt: true,
+          details: true,
+          createdAt: true,
+          expectedPaymentId: true,
+          externalTransaction: {
+            select: {
+              id: true,
+              status: true,
+              counterparty: true,
+              reference: true,
+              grossMinor: true,
+              feeMinor: true,
+              netMinor: true,
+              currency: true,
+              valueDate: true,
+            },
+          },
+          events: {
+            orderBy: { id: 'asc' },
+            select: {
+              action: true,
+              actor: true,
+              fromStatus: true,
+              toStatus: true,
+              details: true,
+              createdAt: true,
+            },
           },
         },
-        events: {
-          orderBy: { id: 'asc' },
-          select: {
-            action: true,
-            actor: true,
-            fromStatus: true,
-            toStatus: true,
-            details: true,
-            createdAt: true,
-          },
-        },
-      },
-    });
+      }),
+    );
     if (!exc) throw new NotFoundException();
     const { externalTransaction: line, ...rest } = exc;
     return {

@@ -38,7 +38,8 @@ export class ExpectedPaymentsService {
 
   /** All or nothing: identical data is a no-op, different data for an existing order is a 409. */
   async create(tenant: TenantContext, items: NewExpectedPayment[]) {
-    const result = await this.prisma.$transaction(
+    const result = await this.prisma.forTenant(
+      tenant.id,
       async (tx) => {
         const inserted = await tx.$queryRaw<StoredRow[]>`
           INSERT INTO expected_payments (tenant_id, order_ref, counterparty, amount_minor, currency, expected_date)

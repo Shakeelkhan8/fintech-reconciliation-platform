@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import { inject } from 'vitest';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { APP_CONFIG, loadConfig } from '../../src/core/config.js';
 import { CoreModule } from '../../src/core/core.module.js';
 import { configureHttp } from '../../src/core/http.js';
 import { sha256 } from '../../src/core/hash.js';
@@ -32,20 +33,21 @@ class RunnersOnlyModule {}
 export const MAX_UPLOAD_BYTES = 64 * 1024;
 
 /**
- * API and (optionally) the queue workers in one process, against the Testcontainers
- * Postgres and Redis. Without workers, jobs are enqueued but never consumed.
+ * The API and the worker side (queue consumers, or just the runners) in one process, against
+ * the Testcontainers Postgres and Redis. Like in production, the API connects as recon_api and
+ * the worker side as the table owner. Without workers, jobs are enqueued but never consumed.
  */
 export async function startApp({ workers = true }: { workers?: boolean } = {}) {
   const uploadDir = await mkdtemp(join(tmpdir(), 'recon-uploads-'));
   Object.assign(process.env, {
-    DATABASE_URL: inject('databaseUrl'),
+    DATABASE_URL: inject('apiDatabaseUrl'),
     REDIS_URL: inject('redisUrl'),
     UPLOAD_DIR: uploadDir,
     MAX_UPLOAD_BYTES: String(MAX_UPLOAD_BYTES),
     WEBHOOK_ALLOW_PRIVATE_URLS: 'true', // the test receiver listens on localhost
   });
 
-  const moduleRef = await Test.createTestingModule({
+  const apiRef = await Test.createTestingModule({
     imports: [
       CoreModule,
       IngestionApiModule,
@@ -53,22 +55,38 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
       LedgerApiModule,
       ExceptionsApiModule,
       WebhooksApiModule,
+    ],
+  }).compile();
+  const app = apiRef.createNestApplication<NestExpressApplication>({ logger: ['error', 'warn'] });
+  configureHttp(app);
+  await app.get(PrismaService).assertRowLevelSecurityApplies();
+  await app.init();
+
+  const workerRef = await Test.createTestingModule({
+    imports: [
+      CoreModule,
       ...(workers
         ? [IngestionWorkerModule, MatchingWorkerModule, WebhooksWorkerModule]
         : [RunnersOnlyModule]),
     ],
-  }).compile();
-  const app = moduleRef.createNestApplication<NestExpressApplication>({ logger: ['error', 'warn'] });
-  configureHttp(app);
-  await app.init();
+  })
+    .overrideProvider(APP_CONFIG)
+    .useValue(loadConfig({ ...process.env, DATABASE_URL: inject('databaseUrl') }))
+    .compile();
+  workerRef.useLogger(['error', 'warn']);
+  await workerRef.init();
 
   return {
     app,
     uploadDir,
-    prisma: app.get(PrismaService),
-    runner: app.get(IngestionRunner),
-    matcher: app.get(MatchRunner),
+    /** The matcher side; spy on its services, not the API's copies. */
+    worker: workerRef,
+    /** Table owner: bypasses row-level security, for test setup and assertions. */
+    prisma: workerRef.get(PrismaService),
+    runner: workerRef.get(IngestionRunner),
+    matcher: workerRef.get(MatchRunner),
     close: async () => {
+      await workerRef.close();
       await app.close();
       await rm(uploadDir, { recursive: true, force: true });
     },
