@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: row-level security.** Implemented so far:
+**Status: tracing.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - An expected payments API.
@@ -21,6 +21,8 @@ and posts every match to an append-only double-entry ledger.
 - Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
   limits the API's database role to the current tenant's rows. A query that forgets its filter still
   cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
+- OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
+  upload, its ingestion and matching jobs, every SQL statement, and the resulting webhook delivery.
 
 All input formats are **synthetic**, invented for this project.
 
@@ -43,6 +45,19 @@ first initialised. A volume created before that needs the login added once:
 ```bash
 docker compose exec postgres psql -U recon -d recon -c "ALTER ROLE recon_api LOGIN PASSWORD 'recon_api'"
 ```
+
+## Tracing
+
+Off by default. To view traces locally in Jaeger:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318 docker compose --profile tracing up -d --build
+```
+
+Then open http://localhost:16686. Any OTLP/HTTP backend works through the standard `OTEL_EXPORTER_OTLP_*`
+variables. A trace starts only at an incoming request. Timer-driven work (the outbox relay, the matcher
+sweep, queue polling) is not traced on its own, so the volume follows API traffic. Spans record SQL text,
+never parameter values. Worker failure logs include `trace=<id>`.
 
 ## Develop
 

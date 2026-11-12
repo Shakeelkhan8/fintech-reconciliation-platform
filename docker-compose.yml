@@ -37,16 +37,19 @@ services:
       DATABASE_URL: postgresql://recon:recon@postgres:5432/recon
       REDIS_URL: redis://redis:6379
       UPLOAD_DIR: /data/uploads
+      # Tracing is off unless this is set, e.g. to http://jaeger:4318 with --profile tracing.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:
       postgres: { condition: service_healthy }
 
   api:
     build: { context: ., target: runtime }
-    command: ['node', 'dist/main.api.js']
+    command: ['node', '--import', './dist/tracing.js', 'dist/main.api.js']
     environment:
       <<: *env
       # Not the table owner, so row-level security applies (the API refuses to start otherwise).
       DATABASE_URL: postgresql://recon_api:recon_api@postgres:5432/recon
+      OTEL_SERVICE_NAME: recon-api
       PORT: '3000'
     ports: ['3000:3000']
     volumes: ['uploads:/data/uploads']
@@ -56,12 +59,20 @@ services:
 
   worker:
     build: { context: ., target: runtime }
-    command: ['node', 'dist/main.worker.js']
-    environment: *env
+    command: ['node', '--import', './dist/tracing.js', 'dist/main.worker.js']
+    environment:
+      <<: *env
+      OTEL_SERVICE_NAME: recon-worker
     volumes: ['uploads:/data/uploads']
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
+
+  # Local trace viewer: http://localhost:16686
+  jaeger:
+    image: jaegertracing/jaeger:2.22.0
+    profiles: [tracing]
+    ports: ['16686:16686']
 
 volumes:
   pgdata:
