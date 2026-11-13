@@ -7,7 +7,7 @@ and posts every match to an append-only double-entry ledger.
 **Status: match reversal.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
-- An expected payments API.
+- Expected payments from the API or a CSV upload, all-or-nothing per request.
 - A conservative matcher that never guesses:
   - Pass 1 matches on reference + amount.
   - Pass 2 matches on amount + date window, for lines without a reference, and only when exactly one candidate exists.
@@ -37,6 +37,7 @@ curl -H "Authorization: Bearer <key>" -F source=courier_a \
      -F file=@fixtures/formats/courier_a/sample.csv http://localhost:3000/v1/ingestions
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ingestions/<id>
 curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/expected-payments      -d '{"items":[{"order_ref":"ORD-55821","counterparty":"courier_a","amount":"3450.00","currency":"PKR","expected_date":"2026-11-05"}]}'
+curl -H "Authorization: Bearer <key>" -F file=@orders.csv http://localhost:3000/v1/expected-payments/csv   # order_ref,counterparty,amount,currency,expected_date
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ledger/accounts/receivable:courier_a/balance
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/exceptions
 curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/remittance-lines/<line_id>/unmatch      -d '{"actor":"ops@merchant","reason":"matched to the wrong order"}'
