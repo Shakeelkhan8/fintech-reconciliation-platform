@@ -110,10 +110,17 @@ A seeded generator builds orders and remittance files with labelled faults. The 
 WRITE_EVAL_REPORT=1 npm run test:e2e -- test/e2e/eval.e2e-spec.ts
 ```
 
-Current rules-only baseline (seed 42, 400 lines): **0 wrong matches**, 70.0% matched automatically, the rest sent to exceptions.
-Candidate retrieval on the same scenario ranks the right order first for all 90 exceptions that have one
-(`eval/reports/candidate-retrieval.md`); ranking by trigram similarity alone found it in the top 5 for only 4 of
-35 typo'd references.
+Results on seed 42, 400 lines (12 fault types, including messy and transposed references and amounts
+shared by unrelated orders):
+
+- Matcher: **0 wrong matches**; 50.0% matched automatically, 200 lines sent to exceptions
+  (`eval/reports/rules-baseline.md`).
+- Candidate retrieval: the right order is among the 5 candidates for all 133 exceptions that have one,
+  and first for 91.7% (`eval/reports/candidate-retrieval.md`). Ranking by trigram similarity alone had
+  found it in the top 5 for only 4 of 35 typo'd references, before the ranking put exact matches first.
+- Rules-only exception desk: **0 harmful actions**; it decides 101 of the 133 decidable exceptions and
+  sends 32 to a person (transposed references, and messy references whose amount another order shares)
+  (`eval/reports/desk-rules-baseline.md`). That is the baseline an LLM desk has to beat.
 
 ## Release
 

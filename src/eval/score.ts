@@ -46,9 +46,10 @@ export function score(lines: ScoredLine[]) {
     wrongMatches: matchedWrongly.length,
     autoMatched: lines.filter((l) => l.actual.outcome === 'match').length,
     exceptions: exceptions.length,
-    // Exceptions a person could clear without new information: the desk's target later.
+    // Exceptions a person could clear without new information (match, accept short, flag a
+    // duplicate): the exception desk's target.
     resolvableExceptions: exceptions.filter(
-      (l) => l.best.action === 'manual_match' || l.best.action === 'accept_short',
+      (l) => l.best.action !== 'needs_human' && l.best.action !== 'none',
     ).length,
     labels,
     confusion,
