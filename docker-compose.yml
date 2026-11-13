@@ -63,6 +63,9 @@ services:
     environment:
       <<: *env
       OTEL_SERVICE_NAME: recon-worker
+      # The exception desk: rules unless DESK_PROVIDER=openai and a key are set.
+      DESK_PROVIDER: ${DESK_PROVIDER:-rules}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     volumes: ['uploads:/data/uploads']
     depends_on:
       migrate: { condition: service_completed_successfully }

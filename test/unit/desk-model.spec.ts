@@ -62,6 +62,15 @@ describe('validateProposal', () => {
     expect(validateProposal(propose('accept_short', 'id-ORD-2'), unmatched)).toMatchObject({ ok: false });
     const overpaid = exception('amount_mismatch', [candidate('ORD-1', { amount_difference: '-3.00' })]);
     expect(validateProposal(propose('accept_short', 'id-ORD-1'), overpaid)).toMatchObject({ ok: false });
+    // The write-off goes against the order the reference names (ORD-1 here), never another one.
+    const other = exception('amount_mismatch', [
+      candidate('ORD-1', { amount_difference: '12.00' }),
+      candidate('ORD-9', { amount_difference: '4.00' }),
+    ]);
+    expect(validateProposal(propose('accept_short', 'id-ORD-9'), other)).toMatchObject({
+      ok: false,
+      reason: 'accept_short must name the referenced order ORD-1',
+    });
   });
 
   it('allows flag_duplicate only for a settled order on already_reconciled', () => {

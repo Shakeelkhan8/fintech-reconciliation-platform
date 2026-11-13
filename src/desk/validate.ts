@@ -44,6 +44,10 @@ export function validateProposal(raw: unknown, input: ExceptionCandidates): Vali
         return { ok: false, reason: 'accept_short applies only to amount_mismatch exceptions' };
       }
       if (candidate.status !== 'open') return { ok: false, reason: `${candidate.order_ref} is not open` };
+      // The resolve flow writes off against the order the reference names, so it must be that one.
+      if (candidate.order_ref !== input.line?.reference) {
+        return { ok: false, reason: `accept_short must name the referenced order ${input.line?.reference}` };
+      }
       if (difference <= 0n) {
         return { ok: false, reason: `the line does not short-pay ${candidate.order_ref}` };
       }

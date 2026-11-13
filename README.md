@@ -26,7 +26,10 @@ and posts every match to an append-only double-entry ledger.
 - Exception desk: candidate retrieval (trigram reference similarity or the exact amount, ranked by
   strength of evidence), a rules-only desk, and an LLM desk that proposes one action from a closed
   list through OpenAI structured outputs. Every model answer is validated against what the resolve
-  flow could execute; anything invalid becomes "needs a person". Nothing is applied without approval.
+  flow could execute; anything invalid becomes "needs a person". Proposals wait in a review queue;
+  accepting one runs the normal resolve flow, audited under the reviewer's name. The worker uses the
+  rules unless `DESK_PROVIDER=openai` and a key are set, and falls back to them on provider errors
+  or once the daily model budget (`DESK_DAILY_BUDGET_USD`) is spent.
 - JSON logs: every line inside a request carries `request_id` and `tenant_id`, every line inside a job
   carries `job_id`, and both carry `trace_id` when the trace was recorded. Responses return `x-request-id`.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
@@ -65,6 +68,8 @@ curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http:/
 curl -H "Authorization: Bearer <key>" -F file=@orders.csv http://localhost:3000/v1/expected-payments/csv   # order_ref,counterparty,amount,currency,expected_date
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ledger/accounts/receivable:courier_a/balance
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/exceptions
+curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/desk/proposals            # the review queue
+curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/desk/proposals/<id>/accept      -d '{"actor":"ops@merchant"}'
 curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/remittance-lines/<line_id>/unmatch      -d '{"actor":"ops@merchant","reason":"matched to the wrong order"}'
 ```
 

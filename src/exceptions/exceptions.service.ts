@@ -77,79 +77,93 @@ export class ExceptionsService {
   }
 
   async resolve(tenant: TenantContext, id: string, input: ResolveInput, actor: string) {
-    await this.prisma.forTenant(
-      tenant.id,
-      async (tx) => {
-        const exc = await this.lockException(tx, tenant.id, id);
-        if (exc.status === 'resolved') {
-          const same =
-            exc.resolution === input.resolution &&
-            (input.resolution !== 'manual_match' || exc.expected_payment_id === input.expectedPaymentId);
-          if (same) return; // replay of the same decision
-          throw new ConflictException(`exception is already resolved as ${exc.resolution}`);
-        }
-
-        let paymentId = exc.expected_payment_id;
-        const eventDetails: Record<string, unknown> = {
-          resolution: input.resolution,
-          note: input.note ?? null,
-        };
-
-        if (input.resolution === 'dismiss') {
-          if (exc.external_transaction_id) {
-            await tx.$executeRaw`
-              UPDATE external_transactions SET status = 'dismissed'
-              WHERE tenant_id = ${tenant.id}::uuid AND id = ${exc.external_transaction_id}::uuid
-                AND status = 'exception'`;
-          }
-        } else {
-          const line = await this.lockLine(tx, tenant.id, exc);
-          if (input.resolution === 'manual_match') {
-            paymentId = input.expectedPaymentId;
-            const payment = await this.lockOpenPayment(tx, tenant.id, paymentId, line);
-            if (payment.amount_minor !== line.gross_minor) {
-              throw new UnprocessableEntityException(
-                `amounts differ (expected ${formatMinor(payment.amount_minor)}, remitted ${formatMinor(line.gross_minor)}); ` +
-                  'use accept_short for a short remittance',
-              );
-            }
-            await this.writer.apply(tx, tenant, line, paymentId, 0);
-          } else {
-            if (exc.type !== 'amount_mismatch' || !paymentId) {
-              throw new UnprocessableEntityException(
-                'accept_short applies only to amount_mismatch exceptions',
-              );
-            }
-            const payment = await this.lockOpenPayment(tx, tenant.id, paymentId, line);
-            const shortfall = payment.amount_minor - line.gross_minor;
-            if (shortfall <= 0n) {
-              throw new UnprocessableEntityException(
-                'remitted amount is not less than expected; overpayments are not supported yet',
-              );
-            }
-            await this.writer.apply(tx, tenant, line, paymentId, 0, shortfall);
-            eventDetails.shortfall = formatMinor(shortfall);
-          }
-          eventDetails.expected_payment_id = paymentId;
-        }
-
-        await tx.$executeRaw`
-          UPDATE exceptions
-          SET status = 'resolved', resolution = ${input.resolution}::exception_resolution,
-              resolution_note = ${input.note ?? null}, resolved_at = now(), updated_at = now(),
-              expected_payment_id = ${paymentId}::uuid
-          WHERE tenant_id = ${tenant.id}::uuid AND id = ${id}::uuid`;
-        await this.event(tx, tenant, id, 'resolved', actor, exc.status, 'resolved', eventDetails);
-        await addOutboxEvent(tx, tenant.id, 'exception.resolved', {
-          exception_id: id,
-          type: exc.type,
-          actor,
-          ...eventDetails,
-        });
-      },
-      { timeout: 15_000 },
-    );
+    await this.prisma.forTenant(tenant.id, (tx) => this.resolveInTx(tx, tenant, id, input, actor), {
+      timeout: 15_000,
+    });
     return this.get(tenant.id, id);
+  }
+
+  /**
+   * The resolution itself, in the caller's tenant transaction, so accepting a desk proposal and
+   * resolving its exception commit together. Any other pending proposal is superseded.
+   */
+  async resolveInTx(
+    tx: Tx,
+    tenant: TenantContext,
+    id: string,
+    input: ResolveInput,
+    actor: string,
+    acceptedProposalId: string | null = null,
+  ): Promise<void> {
+    const exc = await this.lockException(tx, tenant.id, id);
+    if (exc.status === 'resolved') {
+      const same =
+        exc.resolution === input.resolution &&
+        (input.resolution !== 'manual_match' || exc.expected_payment_id === input.expectedPaymentId);
+      if (same) return; // replay of the same decision
+      throw new ConflictException(`exception is already resolved as ${exc.resolution}`);
+    }
+
+    let paymentId = exc.expected_payment_id;
+    const eventDetails: Record<string, unknown> = {
+      resolution: input.resolution,
+      note: input.note ?? null,
+      ...(acceptedProposalId && { desk_proposal_id: acceptedProposalId }),
+    };
+
+    if (input.resolution === 'dismiss') {
+      if (exc.external_transaction_id) {
+        await tx.$executeRaw`
+          UPDATE external_transactions SET status = 'dismissed'
+          WHERE tenant_id = ${tenant.id}::uuid AND id = ${exc.external_transaction_id}::uuid
+            AND status = 'exception'`;
+      }
+    } else {
+      const line = await this.lockLine(tx, tenant.id, exc);
+      if (input.resolution === 'manual_match') {
+        paymentId = input.expectedPaymentId;
+        const payment = await this.lockOpenPayment(tx, tenant.id, paymentId, line);
+        if (payment.amount_minor !== line.gross_minor) {
+          throw new UnprocessableEntityException(
+            `amounts differ (expected ${formatMinor(payment.amount_minor)}, remitted ${formatMinor(line.gross_minor)}); ` +
+              'use accept_short for a short remittance',
+          );
+        }
+        await this.writer.apply(tx, tenant, line, paymentId, 0);
+      } else {
+        if (exc.type !== 'amount_mismatch' || !paymentId) {
+          throw new UnprocessableEntityException('accept_short applies only to amount_mismatch exceptions');
+        }
+        const payment = await this.lockOpenPayment(tx, tenant.id, paymentId, line);
+        const shortfall = payment.amount_minor - line.gross_minor;
+        if (shortfall <= 0n) {
+          throw new UnprocessableEntityException(
+            'remitted amount is not less than expected; overpayments are not supported yet',
+          );
+        }
+        await this.writer.apply(tx, tenant, line, paymentId, 0, shortfall);
+        eventDetails.shortfall = formatMinor(shortfall);
+      }
+      eventDetails.expected_payment_id = paymentId;
+    }
+
+    await tx.$executeRaw`
+      UPDATE exceptions
+      SET status = 'resolved', resolution = ${input.resolution}::exception_resolution,
+          resolution_note = ${input.note ?? null}, resolved_at = now(), updated_at = now(),
+          expected_payment_id = ${paymentId}::uuid
+      WHERE tenant_id = ${tenant.id}::uuid AND id = ${id}::uuid`;
+    await this.event(tx, tenant, id, 'resolved', actor, exc.status, 'resolved', eventDetails);
+    await addOutboxEvent(tx, tenant.id, 'exception.resolved', {
+      exception_id: id,
+      type: exc.type,
+      actor,
+      ...eventDetails,
+    });
+    await tx.$executeRaw`
+      UPDATE desk_proposals SET status = 'superseded'
+      WHERE tenant_id = ${tenant.id}::uuid AND exception_id = ${id}::uuid AND status = 'pending'
+        AND id IS DISTINCT FROM ${acceptedProposalId}::uuid`;
   }
 
   async get(tenantId: string, id: string) {

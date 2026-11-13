@@ -85,6 +85,27 @@ enum ExceptionAction {
   @@map("exception_action")
 }
 
+enum DeskAction {
+  manual_match
+  accept_short
+  flag_duplicate
+  needs_human
+
+  @@map("desk_action")
+}
+
+/// pending: waits for a reviewer. escalated: the desk proposed needs_human, nothing to approve.
+/// superseded: the exception was resolved another way first.
+enum DeskProposalStatus {
+  pending
+  escalated
+  accepted
+  rejected
+  superseded
+
+  @@map("desk_proposal_status")
+}
+
 enum LedgerSide {
   debit
   credit
@@ -111,6 +132,7 @@ model Tenant {
   exceptionEvents      ExceptionEvent[]
   outboxEvents         OutboxEvent[]
   webhookEndpoints     WebhookEndpoint[]
+  deskProposals        DeskProposal[]
 
   @@map("tenants")
 }
@@ -271,9 +293,10 @@ model ExpectedPayment {
   createdAt    DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt    DateTime              @default(now()) @map("updated_at") @db.Timestamptz(6)
 
-  tenant     Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
-  matches    Match[]
-  exceptions ReconException[]
+  tenant        Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  matches       Match[]
+  exceptions    ReconException[]
+  deskProposals DeskProposal[]
 
   @@unique([tenantId, id])
   @@unique([tenantId, counterparty, orderRef])
@@ -328,6 +351,7 @@ model ReconException {
   externalTransaction ExternalTransaction? @relation(fields: [tenantId, externalTransactionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   expectedPayment     ExpectedPayment?     @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
   events              ExceptionEvent[]
+  deskProposals       DeskProposal[]
 
   @@unique([tenantId, id])
   @@index([tenantId, status, createdAt])
@@ -388,4 +412,39 @@ model WebhookEndpoint {
 
   @@index([tenantId, active])
   @@map("webhook_endpoints")
+}
+
+/// The exception desk's proposal for one exception (one per exception). Made by the rules or a
+/// model; applied only when a person accepts it, through the normal resolve flow.
+model DeskProposal {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId          String             @map("tenant_id") @db.Uuid
+  exceptionId       String             @map("exception_id") @db.Uuid
+  /// rules, or the model's name.
+  source            String
+  promptVersion     String?            @map("prompt_version")
+  action            DeskAction
+  expectedPaymentId String?            @map("expected_payment_id") @db.Uuid
+  rationale         String
+  /// False when the model never gave a valid answer and the proposal fell back to needs_human.
+  valid             Boolean
+  attempts          Int                @db.SmallInt
+  inputTokens       Int                @default(0) @map("input_tokens")
+  outputTokens      Int                @default(0) @map("output_tokens")
+  costUsd           Decimal            @default(0) @map("cost_usd") @db.Decimal(12, 6)
+  latencyMs         Int                @default(0) @map("latency_ms")
+  status            DeskProposalStatus
+  reviewedBy        String?            @map("reviewed_by")
+  reviewedApiKeyId  String?            @map("reviewed_api_key_id") @db.Uuid
+  reviewNote        String?            @map("review_note")
+  reviewedAt        DateTime?          @map("reviewed_at") @db.Timestamptz(6)
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  exception       ReconException   @relation(fields: [tenantId, exceptionId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+  expectedPayment ExpectedPayment? @relation(fields: [tenantId, expectedPaymentId], references: [tenantId, id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([tenantId, exceptionId])
+  @@index([tenantId, status, createdAt])
+  @@map("desk_proposals")
 }
