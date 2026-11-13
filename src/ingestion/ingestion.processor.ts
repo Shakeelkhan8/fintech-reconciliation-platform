@@ -1,6 +1,7 @@
 import { Logger, type OnModuleInit } from '@nestjs/common';
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job, Queue } from 'bullmq';
+import { inJobContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { MatchTrigger } from '../matching/match-trigger.service.js';
@@ -39,9 +40,12 @@ export class IngestionProcessor extends WorkerHost implements OnModuleInit {
 
   /** Also triggers matching on a no-op re-run, in case the first trigger was lost. */
   async process(job: Job<IngestJobData>): Promise<void> {
-    if (job.data.kind === 'sweep') return this.requeueStuck();
-    const { tenantId } = await this.runner.run(job.data.fileId);
-    await this.matchTrigger.trigger(tenantId);
+    const { data } = job;
+    await inJobContext(job, async () => {
+      if (data.kind === 'sweep') return this.requeueStuck();
+      const { tenantId } = await this.runner.run(data.fileId);
+      await this.matchTrigger.trigger(tenantId);
+    });
   }
 
   /**
@@ -59,23 +63,28 @@ export class IngestionProcessor extends WorkerHost implements OnModuleInit {
     await this.queue.addBulk(
       stuck.map(({ id }) => ({ name: 'ingest', data: { fileId: id }, opts: { jobId: ingestJobId(id) } })),
     );
-    this.logger.warn(`re-enqueued ${stuck.length} stuck ingestion file(s)`);
+    this.logger.warn({ msg: 're-enqueued stuck ingestion files', count: stuck.length });
   }
 
   /** Marks the file failed only when BullMQ will not retry it again. */
   @OnWorkerEvent('failed')
   async onFailed(job: Job<IngestJobData> | undefined, err: Error): Promise<void> {
     if (!job) return;
+    const fields = { job_id: job.id, queue: job.queueName, trace_id: jobTraceId(job) };
     if (job.data.kind === 'sweep') {
-      this.logger.error(`ingestion sweep failed job=${job.id}: ${err.message}`);
+      this.logger.error({ msg: 'ingestion sweep failed', ...fields, error: err.message });
       return;
     }
     const { fileId } = job.data;
     const final = err.name === 'UnrecoverableError' || job.attemptsMade >= (job.opts.attempts ?? 1);
-    // Plain text: Nest's console logger dropped structured objects in the container.
-    this.logger.error(
-      `ingestion job failed file=${fileId} job=${job.id} attempt=${job.attemptsMade} final=${final} trace=${jobTraceId(job)}: ${err.message}`,
-    );
+    this.logger.error({
+      msg: 'ingestion job failed',
+      ...fields,
+      file_id: fileId,
+      attempt: job.attemptsMade,
+      final,
+      error: err.message,
+    });
     if (!final) return;
     try {
       await this.prisma.ingestionFile.updateMany({
@@ -83,9 +92,12 @@ export class IngestionProcessor extends WorkerHost implements OnModuleInit {
         data: { status: 'failed', error: err.message.slice(0, 1000), updatedAt: new Date() },
       });
     } catch (updateErr) {
-      this.logger.error(
-        `could not mark file failed file=${fileId} trace=${jobTraceId(job)}: ${String(updateErr)}`,
-      );
+      this.logger.error({
+        msg: 'could not mark file failed',
+        ...fields,
+        file_id: fileId,
+        error: String(updateErr),
+      });
     }
   }
 }

@@ -11,5 +11,6 @@ export default defineConfig({
     testTimeout: 60_000,
     hookTimeout: 180_000,
     fileParallelism: false,
+    env: { LOG_LEVEL: 'warn' }, // no access line per test request
   },
 });

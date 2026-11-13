@@ -59,14 +59,14 @@ export async function stopTracing(): Promise<void> {
 
 /**
  * The recorded trace a job belongs to, from the context BullMQ stored when it was added.
- * '-' when there is none, including an unsampled one, which no backend would have.
+ * Undefined when there is none, including an unsampled one, which no backend would have.
  */
-export function jobTraceId(job: Job): string {
+export function jobTraceId(job: Job): string | undefined {
   try {
     const carrier = JSON.parse(job.opts.telemetry?.metadata ?? '{}') as { traceparent?: string };
     const [, traceId, , flags] = carrier.traceparent?.split('-') ?? [];
-    return traceId && parseInt(flags, 16) & TraceFlags.SAMPLED ? traceId : '-';
+    return traceId && parseInt(flags, 16) & TraceFlags.SAMPLED ? traceId : undefined;
   } catch {
-    return '-';
+    return undefined;
   }
 }

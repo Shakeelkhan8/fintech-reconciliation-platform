@@ -1,6 +1,7 @@
 import { Logger, type OnModuleInit } from '@nestjs/common';
 import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import type { Job, Queue } from 'bullmq';
+import { inJobContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { MatchTrigger } from './match-trigger.service.js';
@@ -30,19 +31,20 @@ export class MatchProcessor extends WorkerHost implements OnModuleInit {
   }
 
   async process(job: Job<MatchJobData>): Promise<void> {
-    if (job.data.kind === 'sweep') {
-      const tenants = await this.prisma.$queryRaw<{ tenant_id: string }[]>`
-        SELECT DISTINCT tenant_id FROM external_transactions
-        WHERE status = 'unmatched' AND next_attempt_at <= now()`;
-      for (const t of tenants) await this.trigger.trigger(t.tenant_id);
-      return;
-    }
+    const { data } = job;
+    await inJobContext(job, async () => {
+      if (data.kind === 'sweep') {
+        const tenants = await this.prisma.$queryRaw<{ tenant_id: string }[]>`
+          SELECT DISTINCT tenant_id FROM external_transactions
+          WHERE status = 'unmatched' AND next_attempt_at <= now()`;
+        for (const t of tenants) await this.trigger.trigger(t.tenant_id);
+        return;
+      }
 
-    const counts = await this.runner.runTenant(job.data.tenantId);
-    if (Object.values(counts).some((n) => n > 0)) {
-      this.logger.log(
-        `match run tenant=${job.data.tenantId} job=${job.id} trace=${jobTraceId(job)} matched=${counts.matched} exception=${counts.exception} deferred=${counts.deferred} posted=${counts.posted}`,
-      );
-    }
+      const counts = await this.runner.runTenant(data.tenantId);
+      if (Object.values(counts).some((n) => n > 0)) {
+        this.logger.log({ msg: 'match run', tenant_id: data.tenantId, trace_id: jobTraceId(job), ...counts });
+      }
+    });
   }
 }

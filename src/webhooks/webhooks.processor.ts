@@ -2,6 +2,7 @@ import { Inject, Logger, type OnModuleInit } from '@nestjs/common';
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { UnrecoverableError, type Job, type Queue } from 'bullmq';
 import { APP_CONFIG, type AppConfig } from '../core/config.js';
+import { inJobContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { DeliveryError, postJson, sign } from './delivery.js';
@@ -37,11 +38,14 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
   }
 
   async process(job: Job<WebhookJobData>): Promise<void> {
-    if (job.data.kind === 'relay') {
-      while ((await this.relayBatch()) === RELAY_BATCH);
-      return;
-    }
-    await this.deliver(job.data.eventId, job.data.endpointId);
+    const { data } = job;
+    await inJobContext(job, async () => {
+      if (data.kind === 'relay') {
+        while ((await this.relayBatch()) === RELAY_BATCH);
+        return;
+      }
+      await this.deliver(data.eventId, data.endpointId);
+    });
   }
 
   /** Turns unpublished events into one delivery job per subscribed endpoint. Returns the batch size. */
@@ -124,8 +128,16 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
   onFailed(job: Job<WebhookJobData> | undefined, err: Error): void {
     if (!job || job.data.kind !== 'deliver') return;
     const final = err.name === 'UnrecoverableError' || job.attemptsMade >= (job.opts.attempts ?? 1);
-    this.logger.warn(
-      `webhook delivery failed event=${job.data.eventId} endpoint=${job.data.endpointId} attempt=${job.attemptsMade} final=${final} trace=${jobTraceId(job)}: ${err.message}`,
-    );
+    this.logger.warn({
+      msg: 'webhook delivery failed',
+      job_id: job.id,
+      queue: job.queueName,
+      trace_id: jobTraceId(job),
+      event_id: job.data.eventId,
+      endpoint_id: job.data.endpointId,
+      attempt: job.attemptsMade,
+      final,
+      error: err.message,
+    });
   }
 }

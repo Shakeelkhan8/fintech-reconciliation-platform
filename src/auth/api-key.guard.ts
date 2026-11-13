@@ -6,6 +6,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import type { Request } from 'express';
+import { logContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { sha256 } from '../core/hash.js';
 
@@ -37,6 +38,8 @@ export class ApiKeyGuard implements CanActivate {
     if (!key) throw new UnauthorizedException();
 
     req.tenant = { id: key.tenant_id, currency: key.currency, apiKeyId: key.api_key_id };
+    const log = logContext.getStore();
+    if (log) log.tenant_id = key.tenant_id;
     return true;
   }
 }
