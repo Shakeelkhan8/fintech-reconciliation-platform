@@ -7,6 +7,7 @@ import { loadConfig } from './core/config.js';
 import { configureHttp } from './core/http.js';
 import { NestLogger } from './core/logging.js';
 import { PrismaService } from './core/prisma.service.js';
+import { DeskApiModule } from './desk/desk.module.js';
 import { ExceptionsApiModule } from './exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from './expected-payments/expected-payments.module.js';
 import { IngestionApiModule } from './ingestion/ingestion.module.js';
@@ -21,6 +22,7 @@ import { WebhooksApiModule } from './webhooks/webhooks.module.js';
     ExpectedPaymentsApiModule,
     LedgerApiModule,
     ExceptionsApiModule,
+    DeskApiModule,
     MatchReversalApiModule,
     WebhooksApiModule,
   ],

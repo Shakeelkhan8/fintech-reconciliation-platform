@@ -277,6 +277,8 @@ model ExpectedPayment {
 
   @@unique([tenantId, id])
   @@unique([tenantId, counterparty, orderRef])
+  /// Trigram search for the exception desk's candidate retrieval.
+  @@index([orderRef(ops: raw("gin_trgm_ops"))], type: Gin, map: "expected_payments_order_ref_trgm_idx")
   @@map("expected_payments")
 }
 
