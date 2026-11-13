@@ -10,6 +10,7 @@ import { ExceptionsApiModule } from './exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from './expected-payments/expected-payments.module.js';
 import { IngestionApiModule } from './ingestion/ingestion.module.js';
 import { LedgerApiModule } from './ledger/ledger.module.js';
+import { MatchReversalApiModule } from './matching/matching.module.js';
 import { WebhooksApiModule } from './webhooks/webhooks.module.js';
 
 @Module({
@@ -19,6 +20,7 @@ import { WebhooksApiModule } from './webhooks/webhooks.module.js';
     ExpectedPaymentsApiModule,
     LedgerApiModule,
     ExceptionsApiModule,
+    MatchReversalApiModule,
     WebhooksApiModule,
   ],
 })

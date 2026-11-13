@@ -79,6 +79,45 @@ export class LedgerService {
     return ids;
   }
 
+  /**
+   * Posts the mirror image of a ledger transaction, dated now: entries are never edited.
+   * Runs in the caller's transaction. Reversing the same transaction again returns the
+   * first reversal (a unique index allows only one).
+   */
+  async reverse(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    transactionId: string,
+    kind: string,
+  ): Promise<string> {
+    const [original] = await tx.$queryRaw<{ reverses_id: string | null }[]>`
+      SELECT reverses_id FROM ledger_transactions
+      WHERE tenant_id = ${tenantId}::uuid AND id = ${transactionId}::uuid`;
+    if (!original) throw new Error(`ledger transaction ${transactionId} not found`);
+    if (original.reverses_id) throw new Error(`ledger transaction ${transactionId} is itself a reversal`);
+
+    const key = `reversal:${transactionId}`;
+    const [created] = await tx.$queryRaw<{ id: string }[]>`
+      INSERT INTO ledger_transactions (tenant_id, idempotency_key, kind, occurred_at, reverses_id)
+      VALUES (${tenantId}::uuid, ${key}, ${kind}, now(), ${transactionId}::uuid)
+      ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+      RETURNING id`;
+    if (!created) {
+      const [existing] = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM ledger_transactions WHERE tenant_id = ${tenantId}::uuid AND idempotency_key = ${key}`;
+      return existing.id;
+    }
+
+    await tx.$executeRaw`
+      INSERT INTO ledger_entries (tenant_id, transaction_id, account_id, side, amount_minor, currency)
+      SELECT tenant_id, ${created.id}::uuid, account_id,
+             CASE side WHEN 'debit' THEN 'credit'::ledger_side ELSE 'debit'::ledger_side END,
+             amount_minor, currency
+      FROM ledger_entries
+      WHERE tenant_id = ${tenantId}::uuid AND transaction_id = ${transactionId}::uuid`;
+    return created.id;
+  }
+
   async balance(tenantId: string, code: string) {
     const rows = await this.prisma.forTenant(
       tenantId,

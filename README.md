@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: tracing.** Implemented so far:
+**Status: match reversal.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - An expected payments API.
@@ -15,7 +15,9 @@ and posts every match to an append-only double-entry ledger.
 - Returned-parcel charges are posted automatically.
 - A double-entry ledger whose zero-sum and append-only rules are enforced by Postgres.
 - An exception queue (list, assign, resolve) with an append-only audit trail.
-- Signed outbound webhooks: `remittance.matched`, `exception.opened`, `exception.resolved`.
+- Corrections without editing history: unmatching a line posts a mirror-image reversal to the
+  ledger, reopens its orders and returns the line to the exception queue for a new decision.
+- Signed outbound webhooks: `remittance.matched`, `remittance.unmatched`, `exception.opened`, `exception.resolved`.
   - Each event is written in the same transaction as the change it describes, so an event exists only if the change committed.
   - Delivery is at-least-once, with Standard Webhooks signatures and SSRF protection.
 - Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
@@ -37,6 +39,7 @@ curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ingestions/<id>
 curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/expected-payments      -d '{"items":[{"order_ref":"ORD-55821","counterparty":"courier_a","amount":"3450.00","currency":"PKR","expected_date":"2026-11-05"}]}'
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/ledger/accounts/receivable:courier_a/balance
 curl -H "Authorization: Bearer <key>" http://localhost:3000/v1/exceptions
+curl -H "Authorization: Bearer <key>" -H 'Content-Type: application/json' http://localhost:3000/v1/remittance-lines/<line_id>/unmatch      -d '{"actor":"ops@merchant","reason":"matched to the wrong order"}'
 ```
 
 The API connects as `recon_api`, which `docker/postgres-init` creates when the database volume is

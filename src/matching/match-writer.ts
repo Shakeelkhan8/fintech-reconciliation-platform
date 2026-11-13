@@ -68,8 +68,13 @@ export class MatchWriter {
       throw new Error(`line ${line.id}: allocations ${allocated} do not add up to gross ${line.gross_minor}`);
     }
 
+    // A reversed line can be matched again, and its first key would return the reversed posting.
+    const [{ reversals }] = await tx.$queryRaw<{ reversals: number }[]>`
+      SELECT count(DISTINCT ledger_transaction_id)::int AS reversals FROM matches
+      WHERE tenant_id = ${tenant.id}::uuid AND external_transaction_id = ${line.id}::uuid
+        AND reversed_at IS NOT NULL`;
     const posting: Posting = {
-      idempotencyKey: `match:${line.id}`,
+      idempotencyKey: reversals === 0 ? `match:${line.id}` : `match:${line.id}:${reversals + 1}`,
       kind: pass === 0 ? 'manual_match' : 'remittance_match',
       occurredAt: businessDateStart(line.value_date),
       entries: [
@@ -137,7 +142,10 @@ export class MatchWriter {
       WHERE tenant_id = ${tenant.id}::uuid AND id = ${line.id}::uuid`;
   }
 
-  /** A DB constraint allows one unresolved exception per (type, line), so re-runs never duplicate it. */
+  /**
+   * A DB constraint allows one unresolved exception per (type, line), so re-runs never
+   * duplicate it. Returns the new exception's id, or null when one was already open.
+   */
   async openException(
     tx: Tx,
     tenant: TenantRef,
@@ -145,7 +153,8 @@ export class MatchWriter {
     type: ExceptionType,
     paymentId: string | null,
     details: Record<string, unknown>,
-  ): Promise<void> {
+    actor: { name: string; apiKeyId: string | null } = { name: SYSTEM_ACTOR, apiKeyId: null },
+  ): Promise<string | null> {
     const [created] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO exceptions (tenant_id, type, external_transaction_id, expected_payment_id, details)
       VALUES (${tenant.id}::uuid, ${type}::exception_type, ${lineId}::uuid, ${paymentId}::uuid,
@@ -156,8 +165,8 @@ export class MatchWriter {
       RETURNING id`;
     if (created) {
       await tx.$executeRaw`
-        INSERT INTO exception_events (tenant_id, exception_id, action, actor, to_status, details)
-        VALUES (${tenant.id}::uuid, ${created.id}::uuid, 'opened', ${SYSTEM_ACTOR}, 'open',
+        INSERT INTO exception_events (tenant_id, exception_id, action, actor, api_key_id, to_status, details)
+        VALUES (${tenant.id}::uuid, ${created.id}::uuid, 'opened', ${actor.name}, ${actor.apiKeyId}::uuid, 'open',
                 ${JSON.stringify({ type, ...details })}::jsonb)`;
       await addOutboxEvent(tx, tenant.id, 'exception.opened', {
         exception_id: created.id,
@@ -170,6 +179,7 @@ export class MatchWriter {
     await tx.$executeRaw`
       UPDATE external_transactions SET status = 'exception'
       WHERE tenant_id = ${tenant.id}::uuid AND id = ${lineId}::uuid`;
+    return created?.id ?? null;
   }
 }
 

@@ -20,7 +20,7 @@ import { LedgerApiModule } from '../../src/ledger/ledger.module.js';
 import { MatchWriterModule } from '../../src/matching/match-writer.js';
 import { WebhooksApiModule, WebhooksWorkerModule } from '../../src/webhooks/webhooks.module.js';
 import { MatchRunner } from '../../src/matching/match.runner.js';
-import { MatchingWorkerModule } from '../../src/matching/matching.module.js';
+import { MatchingWorkerModule, MatchReversalApiModule } from '../../src/matching/matching.module.js';
 
 /** The matcher without its queue consumer, so a test decides exactly when it runs. */
 @Module({
@@ -54,6 +54,7 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
       ExpectedPaymentsApiModule,
       LedgerApiModule,
       ExceptionsApiModule,
+      MatchReversalApiModule,
       WebhooksApiModule,
     ],
   }).compile();
