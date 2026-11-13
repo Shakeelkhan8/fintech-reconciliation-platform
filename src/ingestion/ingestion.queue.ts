@@ -8,9 +8,13 @@ import type { Parser } from './formats/types.js';
 
 export const INGESTION_QUEUE = 'ingestion';
 
-export interface IngestJobData {
-  fileId: string;
-}
+// Jobs queued before the sweep existed have no kind; they are file jobs.
+export type IngestJobData = { kind?: 'file'; fileId: string } | { kind: 'sweep' };
+
+export const SWEEP_SCHEDULER_ID = 'ingestion-sweep';
+export const SWEEP_EVERY_MS = 5 * 60_000;
+/** Untouched for this long and still received or parsing: its job may have been lost. */
+export const STUCK_AFTER_MINUTES = 5;
 
 /** BullMQ forbids ':' in custom ids; the id makes enqueueing the same file a no-op. */
 export const ingestJobId = (fileId: string): string => `ingest-${fileId}`;
