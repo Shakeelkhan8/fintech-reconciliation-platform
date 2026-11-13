@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: v0.1 scope complete; not deployed.** Implemented so far:
+**Status: v0.1 scope complete; exception desk (v0.2) in progress; not deployed.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - Expected payments from the API or a CSV upload, all-or-nothing per request.
@@ -23,6 +23,8 @@ and posts every match to an append-only double-entry ledger.
 - Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
   limits the API's database role to the current tenant's rows. A query that forgets its filter still
   cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
+- Exception desk, step 1: candidate retrieval. For each exception, the expected payments that could
+  explain it (trigram reference similarity, or the exact amount), ranked by strength of evidence.
 - JSON logs: every line inside a request carries `request_id` and `tenant_id`, every line inside a job
   carries `job_id`, and both carry `trace_id` when the trace was recorded. Responses return `x-request-id`.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
@@ -109,6 +111,9 @@ WRITE_EVAL_REPORT=1 npm run test:e2e -- test/e2e/eval.e2e-spec.ts
 ```
 
 Current rules-only baseline (seed 42, 400 lines): **0 wrong matches**, 70.0% matched automatically, the rest sent to exceptions.
+Candidate retrieval on the same scenario ranks the right order first for all 90 exceptions that have one
+(`eval/reports/candidate-retrieval.md`); ranking by trigram similarity alone found it in the top 5 for only 4 of
+35 typo'd references.
 
 ## Release
 
