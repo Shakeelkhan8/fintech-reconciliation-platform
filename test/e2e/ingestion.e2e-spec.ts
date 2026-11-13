@@ -1,8 +1,12 @@
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { getQueueToken } from '@nestjs/bullmq';
+import type { Job, Queue } from 'bullmq';
 import request from 'supertest';
 import { sha256 } from '../../src/core/hash.js';
 import { storedFilePath } from '../../src/ingestion/ingestion.paths.js';
+import { IngestionProcessor } from '../../src/ingestion/ingestion.processor.js';
+import { INGESTION_QUEUE, ingestJobId, type IngestJobData } from '../../src/ingestion/ingestion.queue.js';
 import {
   api,
   courierA,
@@ -238,6 +242,29 @@ describe('at-least-once safety of the ingest job', () => {
       rowsDuplicate: 0,
       rowsRejected: 0,
     });
+  });
+
+  it('the sweep re-enqueues an upload whose job was lost, and leaves recent or finished ones alone', async () => {
+    const { tenantId, auth } = await createTenant(t.prisma);
+    const line = 'CPR-S,TRK-1,ORD-S1,100,10,0,90,01/11/2026,02/11/2026';
+    const lost = await storeWithoutEnqueue(tenantId, courierA([line], 'lost'));
+    const recent = await storeWithoutEnqueue(tenantId, courierA([line], 'recent'));
+    const failed = await storeWithoutEnqueue(tenantId, courierA([line], 'failed'));
+    await t.prisma.ingestionFile.update({ where: { id: failed }, data: { status: 'failed' } });
+    await t.prisma.$executeRaw`
+      UPDATE ingestion_files SET updated_at = now() - interval '10 minutes'
+      WHERE id = ANY(${[lost, failed]}::uuid[])`;
+
+    const sweep = { data: { kind: 'sweep' } } as Job<IngestJobData>;
+    await t.worker.get(IngestionProcessor).process(sweep);
+
+    expect((await waitForStatus(t.app, auth, lost)).status).toBe('parsed');
+    const queue = t.worker.get<Queue>(getQueueToken(INGESTION_QUEUE));
+    expect(await queue.getJob(ingestJobId(recent))).toBeUndefined();
+    expect(await queue.getJob(ingestJobId(failed))).toBeUndefined();
+    expect((await t.prisma.ingestionFile.findUniqueOrThrow({ where: { id: recent } })).status).toBe(
+      'received',
+    );
   });
 
   it('two concurrent runs of the same job store every row once and report the same counts', async () => {
