@@ -1,7 +1,12 @@
 import { context, propagation, trace, TraceFlags } from '@opentelemetry/api';
 import type { Prisma } from '../generated/prisma/client.js';
 
-export const EVENT_TYPES = ['remittance.matched', 'exception.opened', 'exception.resolved'] as const;
+export const EVENT_TYPES = [
+  'remittance.matched',
+  'remittance.unmatched',
+  'exception.opened',
+  'exception.resolved',
+] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
 /** Must run in the same transaction as the change it describes, so the event exists only if the change commits. */
