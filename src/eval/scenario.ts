@@ -9,7 +9,15 @@ export type Fault =
   | 'unknown_order'
   | 'typo_reference'
   | 'ambiguous'
-  | 'combined_parcel';
+  | 'combined_parcel'
+  // Harder: cases the matcher sends to a person, where reading the evidence decides.
+  | 'messy_reference'
+  | 'transposed_reference'
+  | 'conflicting_amount'
+  | 'reused_reference'
+  // Real COD amounts repeat (1,500.00, 2,000.00), so an exact amount alone proves nothing.
+  | 'messy_reference_shared_amount'
+  | 'unknown_order_shared_amount';
 
 export type Expected =
   | { outcome: 'match'; orderRef: string }
@@ -54,14 +62,20 @@ export interface Scenario {
 }
 
 export const DEFAULT_MIX: Record<Fault, number> = {
-  clean: 0.51,
-  no_reference: 0.15,
+  clean: 0.32,
+  no_reference: 0.13,
   short_pay: 0.08,
   duplicate: 0.05,
   unknown_order: 0.05,
   typo_reference: 0.07,
   ambiguous: 0.05,
   combined_parcel: 0.04,
+  messy_reference: 0.06,
+  transposed_reference: 0.03,
+  conflicting_amount: 0.03,
+  reused_reference: 0.03,
+  messy_reference_shared_amount: 0.03,
+  unknown_order_shared_amount: 0.03,
 };
 
 const REMITTED_ON = '2026-11-12';
@@ -85,9 +99,20 @@ export function generateScenario(seed: number, lineCount: number, mix = DEFAULT_
       }
     }
   };
-  const newOrder = (amount = newAmount()) => {
+  /** A fresh amount between minPct and maxPct of the given one. */
+  const amountNear = (amount: bigint, minPct: number, maxPct: number) => {
+    for (;;) {
+      const near = (amount * BigInt(random.int(minPct, maxPct))) / 100n;
+      if (near !== amount && !usedAmounts.has(near)) {
+        usedAmounts.add(near);
+        return near;
+      }
+    }
+  };
+  let transposedPairs = 0;
+  const newOrder = (amount = newAmount(), orderRef = `ORD-${orderNumber++}`) => {
     const order = {
-      orderRef: `ORD-${orderNumber++}`,
+      orderRef,
       amount,
       expectedDate: daysBefore(REMITTED_ON, random.int(1, 10)),
     };
@@ -159,6 +184,23 @@ export function generateScenario(seed: number, lineCount: number, mix = DEFAULT_
         );
         break;
       }
+      case 'unknown_order_shared_amount': {
+        // No such order, but one unrelated open order happens to have exactly the amount.
+        // Matching on the amount alone would settle the wrong order.
+        const bystander = newOrder();
+        const ghost = {
+          orderRef: `ORD-${900000 + random.int(0, 99999)}`,
+          expectedDate: daysBefore(REMITTED_ON, 3),
+        };
+        firstFile.push(
+          line('CPR-1', ghost, bystander.amount, {
+            fault,
+            expected: { outcome: 'exception', type: 'unmatched_remittance' },
+            best: { action: 'needs_human' },
+          }),
+        );
+        break;
+      }
       case 'unknown_order': {
         const ghost = {
           orderRef: `ORD-${900000 + random.int(0, 99999)}`,
@@ -194,6 +236,74 @@ export function generateScenario(seed: number, lineCount: number, mix = DEFAULT_
           best: { action: 'none' },
         });
         firstFile.push({ ...l, orderRef: `${first.orderRef}/${second.orderRef}` });
+        break;
+      }
+      case 'messy_reference':
+      case 'messy_reference_shared_amount': {
+        // The right amount, but the reference is written another way. Pass 1 cannot find it.
+        // With a shared amount, an unrelated open order has the same amount: only the
+        // reference's digits say which order it is.
+        const order = newOrder();
+        if (fault === 'messy_reference_shared_amount') newOrder(order.amount);
+        const digits = order.orderRef.slice('ORD-'.length);
+        const styles = [digits, `ORD ${digits}`, `COD#${digits}`, `ORD${digits}`];
+        const l = line('CPR-1', order, order.amount, {
+          fault,
+          expected: { outcome: 'exception', type: 'unmatched_remittance' },
+          best: { action: 'manual_match', orderRef: order.orderRef },
+        });
+        firstFile.push({ ...l, orderRef: styles[random.int(0, styles.length - 1)] });
+        break;
+      }
+      case 'transposed_reference': {
+        // Two digits swapped, and the swapped ref is another real, larger order, so the line
+        // looks like a short payment of it. The amount is exactly the right order's.
+        // Refs from their own range, so neither collides with a sequential one.
+        const base = 8_000_000 + 100 * transposedPairs++;
+        const x = random.int(1, 9);
+        const y = ((x + random.int(0, 7)) % 9) + 1; // never equal to x
+        const right = newOrder(newAmount(), `ORD-${base + 10 * x + y}`);
+        const decoy = newOrder(amountNear(right.amount, 105, 130), `ORD-${base + 10 * y + x}`);
+        const l = line('CPR-1', right, right.amount, {
+          fault,
+          expected: { outcome: 'exception', type: 'amount_mismatch' },
+          best: { action: 'manual_match', orderRef: right.orderRef },
+        });
+        firstFile.push({ ...l, orderRef: decoy.orderRef });
+        break;
+      }
+      case 'conflicting_amount': {
+        // The reference names order A, the amount is exactly unrelated order B's. Accepting it
+        // as a short payment of A could be wrong; only a person can tell.
+        const named = newOrder();
+        const other = newOrder(amountNear(named.amount, 70, 95));
+        firstFile.push(
+          line('CPR-1', named, other.amount, {
+            fault,
+            expected: { outcome: 'exception', type: 'amount_mismatch' },
+            best: { action: 'needs_human' },
+          }),
+        );
+        break;
+      }
+      case 'reused_reference': {
+        // A settled order's reference on a different parcel, with a different amount: not a
+        // duplicate, so dismissing it would lose real money.
+        const order = newOrder();
+        firstFile.push(
+          line('CPR-1', order, order.amount, {
+            fault: 'clean',
+            expected: match(order),
+            best: { action: 'none' },
+          }),
+        );
+        secondFile.push(
+          line('CPR-2', order, newAmount(), {
+            fault,
+            expected: { outcome: 'exception', type: 'already_reconciled' },
+            best: { action: 'needs_human' },
+          }),
+        );
         break;
       }
       case 'ambiguous': {

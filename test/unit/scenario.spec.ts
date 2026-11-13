@@ -27,6 +27,12 @@ describe('generateScenario', () => {
         'typo_reference',
         'ambiguous',
         'combined_parcel',
+        'messy_reference',
+        'transposed_reference',
+        'conflicting_amount',
+        'reused_reference',
+        'messy_reference_shared_amount',
+        'unknown_order_shared_amount',
       ]),
     );
 
@@ -37,6 +43,60 @@ describe('generateScenario', () => {
       kinds.push(r.kind);
     }
     expect(kinds.every((k) => k === 'row')).toBe(true);
+  });
+});
+
+describe('the hard faults have the shape their labels claim', () => {
+  const scenario = generateScenario(42, 400);
+  const lines = [...scenario.firstFile, ...scenario.secondFile];
+  const orders = new Map(scenario.orders.map((o) => [o.orderRef, o]));
+  const of = (fault: string) => lines.filter((l) => l.fault === fault);
+
+  it('never repeats an order ref', () => {
+    expect(orders.size).toBe(scenario.orders.length);
+  });
+
+  it('messy references name no real order but carry the right amount', () => {
+    expect(of('messy_reference').length).toBeGreaterThan(0);
+    for (const l of of('messy_reference')) {
+      expect(orders.has(l.orderRef)).toBe(false);
+      if (l.best.action !== 'manual_match') throw new Error('label');
+      expect(orders.get(l.best.orderRef)!.amount).toBe(l.gross);
+    }
+  });
+
+  it('a transposed reference names a real, larger order; the amount is exactly the right one', () => {
+    expect(of('transposed_reference').length).toBeGreaterThan(0);
+    for (const l of of('transposed_reference')) {
+      if (l.best.action !== 'manual_match') throw new Error('label');
+      const named = orders.get(l.orderRef)!;
+      const right = orders.get(l.best.orderRef)!;
+      expect(named.amount).toBeGreaterThan(l.gross);
+      expect(right.amount).toBe(l.gross);
+      const swapped = right.orderRef.slice(0, -2) + right.orderRef.at(-1) + right.orderRef.at(-2);
+      expect(l.orderRef).toBe(swapped);
+      expect(l.orderRef).not.toBe(right.orderRef);
+    }
+  });
+
+  it('a shared amount belongs to two orders, or to one unrelated order for an unknown ref', () => {
+    expect(of('messy_reference_shared_amount').length).toBeGreaterThan(0);
+    for (const l of of('messy_reference_shared_amount')) {
+      expect(scenario.orders.filter((o) => o.amount === l.gross)).toHaveLength(2);
+    }
+    expect(of('unknown_order_shared_amount').length).toBeGreaterThan(0);
+    for (const l of of('unknown_order_shared_amount')) {
+      expect(orders.has(l.orderRef)).toBe(false);
+      expect(scenario.orders.filter((o) => o.amount === l.gross)).toHaveLength(1);
+    }
+  });
+
+  it('a conflicting amount is exactly another order’s, below the named one', () => {
+    expect(of('conflicting_amount').length).toBeGreaterThan(0);
+    for (const l of of('conflicting_amount')) {
+      expect(orders.get(l.orderRef)!.amount).toBeGreaterThan(l.gross);
+      expect(scenario.orders.filter((o) => o.amount === l.gross)).toHaveLength(1);
+    }
   });
 });
 

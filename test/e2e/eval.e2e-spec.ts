@@ -1,6 +1,9 @@
 import { mkdir, writeFile } from 'node:fs/promises';
-import { DEFAULT_MIX, generateScenario, toCourierACsv } from '../../src/eval/scenario.js';
+import { DEFAULT_MIX, generateScenario, toCourierACsv, type Line } from '../../src/eval/scenario.js';
 import request from 'supertest';
+import type { ExceptionCandidates } from '../../src/desk/candidates.js';
+import { proposeByRules } from '../../src/desk/rules.js';
+import { formatDeskReport, scoreDesk, type DeskCase } from '../../src/eval/desk-score.js';
 import { formatRetrievalReport, scoreRetrieval, type RetrievalCase } from '../../src/eval/retrieval.js';
 import { formatReport, score, type Actual } from '../../src/eval/score.js';
 import { api, createTenant, startApp, upload, type TestApp } from './harness.js';
@@ -107,8 +110,11 @@ describe('rules-only baseline on a labelled synthetic scenario', () => {
   });
 });
 
-describe('exception desk candidate retrieval on the same scenario', () => {
-  it('offers the right order for every exception that has one', async () => {
+describe('exception desk on the same scenario', () => {
+  /** Every exception the matcher left, with its labelled line and the candidates the API offers. */
+  let exceptions: { line: Line; candidates: ExceptionCandidates }[];
+
+  beforeAll(async () => {
     const exceptionByLine = new Map(
       (
         await t.prisma.$queryRaw<{ natural_key: string; exception_id: string }[]>`
@@ -117,25 +123,28 @@ describe('exception desk candidate retrieval on the same scenario', () => {
           WHERE x.tenant_id = ${tenant.tenantId}::uuid`
       ).map((r) => [r.natural_key, r.exception_id]),
     );
-    const candidatesFor = async (exceptionId: string) => {
+    exceptions = [];
+    for (const line of allLines()) {
+      const exceptionId = exceptionByLine.get(`${line.cpr}|${line.tracking}`);
+      if (!exceptionId) continue;
       const res = await request(t.app.getHttpServer())
         .get(`/v1/exceptions/${exceptionId}/candidates`)
         .set('Authorization', tenant.auth);
       expect(res.status).toBe(200);
-      return (res.body.candidates as { order_ref: string }[]).map((c) => c.order_ref);
-    };
+      exceptions.push({ line, candidates: res.body as ExceptionCandidates });
+    }
+  });
 
+  it('offers the right order among the candidates for every exception that has one', async () => {
     const cases: RetrievalCase[] = [];
     const noAnswer = { support: 0, withCandidates: 0 };
-    for (const l of allLines()) {
-      const exceptionId = exceptionByLine.get(`${l.cpr}|${l.tracking}`);
-      if (!exceptionId) continue;
-      const retrieved = await candidatesFor(exceptionId);
-      if (l.best.action === 'manual_match' || l.best.action === 'accept_short') {
-        cases.push({ action: l.best.action, truth: l.best.orderRef, retrieved });
-      } else if (l.best.action === 'flag_duplicate') {
-        cases.push({ action: 'flag_duplicate', truth: l.orderRef, retrieved });
-      } else if (l.best.action === 'needs_human') {
+    for (const { line, candidates } of exceptions) {
+      const retrieved = candidates.candidates.map((c) => c.order_ref);
+      if (line.best.action === 'manual_match' || line.best.action === 'accept_short') {
+        cases.push({ action: line.best.action, truth: line.best.orderRef, retrieved });
+      } else if (line.best.action === 'flag_duplicate') {
+        cases.push({ action: 'flag_duplicate', truth: line.orderRef, retrieved });
+      } else if (line.best.action === 'needs_human') {
         noAnswer.support++;
         if (retrieved.length > 0) noAnswer.withCandidates++;
       }
@@ -149,9 +158,37 @@ describe('exception desk candidate retrieval on the same scenario', () => {
       );
     }
 
-    // A regression gate: today the right order is ranked first for every one of them.
+    // Regression gate. A transposed reference names a real order, which ranks first, so the
+    // right one is second: retrieval offers both, choosing is the desk's job.
     const all = scores.find((s) => s.action === 'all')!;
-    expect(all.support).toBe(90);
-    expect(all.top1).toBe(all.support);
+    expect(all.support).toBe(133);
+    expect(all.top5).toBe(all.support);
+  });
+
+  it('rules-only desk: never takes a harmful action', async () => {
+    const byId = (c: ExceptionCandidates, id: string | null) =>
+      c.candidates.find((x) => x.expected_payment_id === id)?.order_ref ?? null;
+    const cases: DeskCase[] = exceptions.map(({ line, candidates }) => {
+      const proposal = proposeByRules(candidates);
+      return {
+        fault: line.fault,
+        best: line.best,
+        proposed: { action: proposal.action, orderRef: byId(candidates, proposal.expected_payment_id) },
+      };
+    });
+    const result = scoreDesk(cases);
+
+    if (process.env.WRITE_EVAL_REPORT) {
+      await writeFile(
+        'eval/reports/desk-rules-baseline.md',
+        formatDeskReport('Exception desk: rules-only baseline', result, { seed: SEED, lines: LINES }),
+      );
+    }
+
+    // Regression gate: careful rules are never harmful. They leave transposed references and
+    // messy ones the amount cannot settle to a person: the cases an LLM desk would have to win.
+    expect(result.rows.at(-1)!.harmful).toBe(0);
+    expect(result.decidedCorrectly).toBe(101);
+    expect(result.decidable).toBe(133);
   });
 });
