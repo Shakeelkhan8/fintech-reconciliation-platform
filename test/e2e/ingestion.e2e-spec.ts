@@ -284,6 +284,14 @@ describe('at-least-once safety of the ingest job', () => {
 });
 
 describe('auth, tenant isolation and input limits', () => {
+  it('returns a request id on every response, keeping a well-formed one from the caller', async () => {
+    const http = () => request(t.app.getHttpServer());
+    expect((await http().get('/v1/exceptions')).headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    const given = await http().get('/v1/exceptions').set('x-request-id', 'support-ticket-42');
+    expect(given.status).toBe(401);
+    expect(given.headers['x-request-id']).toBe('support-ticket-42');
+  });
+
   it('another tenant cannot see an ingestion (404), and bad or missing keys get 401', async () => {
     const a = await createTenant(t.prisma, 'A');
     const b = await createTenant(t.prisma, 'B');

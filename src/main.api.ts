@@ -5,6 +5,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { CoreModule } from './core/core.module.js';
 import { loadConfig } from './core/config.js';
 import { configureHttp } from './core/http.js';
+import { NestLogger } from './core/logging.js';
 import { PrismaService } from './core/prisma.service.js';
 import { ExceptionsApiModule } from './exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from './expected-payments/expected-payments.module.js';
@@ -27,7 +28,8 @@ import { WebhooksApiModule } from './webhooks/webhooks.module.js';
 export class ApiModule {}
 
 const config = loadConfig();
-const app = await NestFactory.create<NestExpressApplication>(ApiModule);
+const app = await NestFactory.create<NestExpressApplication>(ApiModule, { bufferLogs: true });
+app.useLogger(new NestLogger());
 configureHttp(app);
 await app.get(PrismaService).assertRowLevelSecurityApplies();
 app.enableShutdownHooks();

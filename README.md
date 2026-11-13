@@ -4,7 +4,7 @@ Settlement reconciliation for marketplaces and logistics platforms, starting wit
 It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
 and posts every match to an append-only double-entry ledger.
 
-**Status: match reversal.** Implemented so far:
+**Status: v0.1 scope complete; not deployed.** Implemented so far:
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - Expected payments from the API or a CSV upload, all-or-nothing per request.
@@ -23,10 +23,31 @@ and posts every match to an append-only double-entry ledger.
 - Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
   limits the API's database role to the current tenant's rows. A query that forgets its filter still
   cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
+- JSON logs: every line inside a request carries `request_id` and `tenant_id`, every line inside a job
+  carries `job_id`, and both carry `trace_id` when the trace was recorded. Responses return `x-request-id`.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
   upload, its ingestion and matching jobs, every SQL statement, and the resulting webhook delivery.
 
 All input formats are **synthetic**, invented for this project.
+
+## Limits
+
+What this does not do yet, on purpose or for lack of time:
+
+- **Synthetic inputs only.** The three file formats are invented; there are no real courier or PSP integrations.
+- **One currency per tenant**, no FX.
+- **Exact amounts only.** No tolerance band. A short remittance can be accepted as a write-off by a
+  person; an overpayment cannot be handled yet. PSP refunds are rejected as unsupported rows.
+- **Matches can be reversed, returned-parcel (RTO) charges cannot.**
+- **Size limits:** uploads up to 20 MB; `courier_b` xlsx files are read in memory behind a zip-bomb guard
+  (1,000 entries, 50 MB unzipped); expected payments up to 1,000 JSON items or 5,000 CSV rows per request.
+- **Access control is API keys per tenant.** No user accounts, roles or rate limiting.
+- **Webhook signing secrets are stored in plain text** in the database.
+- **Row-level security covers the API only.** The worker connects as the table owner, because matching
+  and the outbox relay work across tenants; there, isolation rests on the application's tenant filters.
+- **Traces start only at requests.** Work started by timers (the matcher sweep, the outbox relay) is
+  logged but not traced.
+- **Not deployed.** It runs locally with Docker Compose.
 
 ## Run it
 
