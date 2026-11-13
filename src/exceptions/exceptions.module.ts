@@ -7,5 +7,6 @@ import { ExceptionsService } from './exceptions.service.js';
   imports: [MatchWriterModule],
   controllers: [ExceptionsController],
   providers: [ExceptionsService],
+  exports: [ExceptionsService],
 })
 export class ExceptionsApiModule {}

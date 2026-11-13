@@ -14,7 +14,10 @@ import { sha256 } from '../../src/core/hash.js';
 import { PrismaService } from '../../src/core/prisma.service.js';
 import { IngestionApiModule, IngestionWorkerModule } from '../../src/ingestion/ingestion.module.js';
 import { IngestionRunner } from '../../src/ingestion/ingestion.runner.js';
-import { DeskApiModule } from '../../src/desk/desk.module.js';
+import { DeskApiModule, DeskRunnerModule, DeskWorkerModule } from '../../src/desk/desk.module.js';
+import { DESK_MODEL } from '../../src/desk/desk.queue.js';
+import type { DeskModel } from '../../src/desk/openai.js';
+import { ProposalMaker } from '../../src/desk/proposal-maker.js';
 import { ExceptionsApiModule } from '../../src/exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-payments.module.js';
 import { LedgerApiModule } from '../../src/ledger/ledger.module.js';
@@ -38,7 +41,10 @@ export const MAX_UPLOAD_BYTES = 64 * 1024;
  * the Testcontainers Postgres and Redis. Like in production, the API connects as recon_api and
  * the worker side as the table owner. Without workers, jobs are enqueued but never consumed.
  */
-export async function startApp({ workers = true }: { workers?: boolean } = {}) {
+export async function startApp({
+  workers = true,
+  deskModel = null,
+}: { workers?: boolean; deskModel?: DeskModel | null } = {}) {
   const uploadDir = await mkdtemp(join(tmpdir(), 'recon-uploads-'));
   Object.assign(process.env, {
     DATABASE_URL: inject('apiDatabaseUrl'),
@@ -69,12 +75,14 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
     imports: [
       CoreModule,
       ...(workers
-        ? [IngestionWorkerModule, MatchingWorkerModule, WebhooksWorkerModule]
-        : [RunnersOnlyModule]),
+        ? [IngestionWorkerModule, MatchingWorkerModule, WebhooksWorkerModule, DeskWorkerModule]
+        : [RunnersOnlyModule, DeskRunnerModule]),
     ],
   })
     .overrideProvider(APP_CONFIG)
     .useValue(loadConfig({ ...process.env, DATABASE_URL: inject('databaseUrl') }))
+    .overrideProvider(DESK_MODEL)
+    .useValue(deskModel)
     .compile();
   workerRef.useLogger(['error', 'warn']);
   await workerRef.init();
@@ -88,6 +96,7 @@ export async function startApp({ workers = true }: { workers?: boolean } = {}) {
     prisma: workerRef.get(PrismaService),
     runner: workerRef.get(IngestionRunner),
     matcher: workerRef.get(MatchRunner),
+    desk: workerRef.get(ProposalMaker),
     close: async () => {
       await workerRef.close();
       await app.close();
