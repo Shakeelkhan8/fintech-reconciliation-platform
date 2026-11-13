@@ -23,8 +23,10 @@ and posts every match to an append-only double-entry ledger.
 - Tenant isolation enforced twice: every query filters by tenant, and Postgres row-level security
   limits the API's database role to the current tenant's rows. A query that forgets its filter still
   cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
-- Exception desk, step 1: candidate retrieval. For each exception, the expected payments that could
-  explain it (trigram reference similarity, or the exact amount), ranked by strength of evidence.
+- Exception desk: candidate retrieval (trigram reference similarity or the exact amount, ranked by
+  strength of evidence), a rules-only desk, and an LLM desk that proposes one action from a closed
+  list through OpenAI structured outputs. Every model answer is validated against what the resolve
+  flow could execute; anything invalid becomes "needs a person". Nothing is applied without approval.
 - JSON logs: every line inside a request carries `request_id` and `tenant_id`, every line inside a job
   carries `job_id`, and both carry `trace_id` when the trace was recorded. Responses return `x-request-id`.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
@@ -121,6 +123,21 @@ shared by unrelated orders):
 - Rules-only exception desk: **0 harmful actions**; it decides 101 of the 133 decidable exceptions and
   sends 32 to a person (transposed references, and messy references whose amount another order shares)
   (`eval/reports/desk-rules-baseline.md`). That is the baseline an LLM desk has to beat.
+
+### The LLM desk (costs money, opt-in)
+
+Add `OPENAI_API_KEY` and `RUN_LLM_EVAL=1` to `.env` (see `.env.example` for the model, reasoning effort,
+spend limit and subset size), then:
+
+```bash
+npm run eval:llm
+```
+
+It runs the same scenario and writes `eval/reports/desk-llm-<model>.md`: harmful actions, decisions,
+cost and latency, side by side with the rules. It stops before the next call once `LLM_EVAL_MAX_USD` is
+spent. Without a key, the same command runs the free checks only: a model that knows the labels must pass
+validation for all 133 decidable exceptions, and a model that always picks the first candidate is
+rejected 104 times yet still harmful 31 times, which is why proposals go to a person.
 
 ## Release
 

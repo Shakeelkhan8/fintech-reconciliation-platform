@@ -3,7 +3,18 @@ import { DEFAULT_MIX, generateScenario, toCourierACsv, type Line } from '../../s
 import request from 'supertest';
 import type { ExceptionCandidates } from '../../src/desk/candidates.js';
 import { proposeByRules } from '../../src/desk/rules.js';
-import { formatDeskReport, scoreDesk, type DeskCase } from '../../src/eval/desk-score.js';
+import { OpenAiDeskModel, type DeskModel } from '../../src/desk/openai.js';
+import { SpendLimit } from '../../src/desk/pricing.js';
+import { PROMPT_VERSION } from '../../src/desk/prompt.js';
+import { proposeWithModel, type DeskDecision } from '../../src/desk/proposer.js';
+import {
+  formatComparisonReport,
+  formatDeskReport,
+  percentile,
+  scoreDesk,
+  stratify,
+  type DeskCase,
+} from '../../src/eval/desk-score.js';
 import { formatRetrievalReport, scoreRetrieval, type RetrievalCase } from '../../src/eval/retrieval.js';
 import { formatReport, score, type Actual } from '../../src/eval/score.js';
 import { api, createTenant, startApp, upload, type TestApp } from './harness.js';
@@ -191,4 +202,156 @@ describe('exception desk on the same scenario', () => {
     expect(result.decidedCorrectly).toBe(101);
     expect(result.decidable).toBe(133);
   });
+
+  /** A model whose answer is computed from the labelled exception, at no cost. */
+  const fakeModel = (answer: (e: { line: Line; candidates: ExceptionCandidates }) => object): DeskModel => ({
+    name: 'gpt-6-luna',
+    propose: async (input) => {
+      const e = exceptions.find((x) => x.candidates.exception.id === input.exception.id)!;
+      return {
+        text: JSON.stringify(answer(e)),
+        problem: null,
+        usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 },
+        latencyMs: 0,
+      };
+    },
+  });
+
+  type Decided = { line: Line; candidates: ExceptionCandidates; decision: DeskDecision };
+
+  async function runModel(model: DeskModel, items = exceptions): Promise<Decided[]> {
+    const decided: Decided[] = [];
+    for (const e of items) decided.push({ ...e, decision: await proposeWithModel(model, e.candidates) });
+    return decided;
+  }
+
+  const orderRefOf = (candidates: ExceptionCandidates, id: string | null) =>
+    candidates.candidates.find((c) => c.expected_payment_id === id)?.order_ref ?? null;
+
+  const toCases = (decided: Decided[]): DeskCase[] =>
+    decided.map(({ line, candidates, decision }) => ({
+      fault: line.fault,
+      best: line.best,
+      proposed: {
+        action: decision.proposal.action,
+        orderRef: orderRefOf(candidates, decision.proposal.expected_payment_id),
+      },
+    }));
+
+  it('validation lets every correct answer through: a model that knows the labels scores 133 / 133', async () => {
+    const oracle = fakeModel(({ line, candidates }) => {
+      const ref =
+        line.best.action === 'manual_match' || line.best.action === 'accept_short'
+          ? line.best.orderRef
+          : line.best.action === 'flag_duplicate'
+            ? line.orderRef
+            : null;
+      const id = candidates.candidates.find((c) => c.order_ref === ref)?.expected_payment_id ?? null;
+      return { action: line.best.action, expected_payment_id: id, rationale: 'label' };
+    });
+    const decided = await runModel(oracle);
+    const result = scoreDesk(toCases(decided));
+
+    expect(decided.filter((d) => !d.decision.valid).map((d) => [d.line.fault, d.decision.problems])).toEqual(
+      [],
+    );
+    expect(result.decidedCorrectly).toBe(133);
+    expect(result.rows.at(-1)!.harmful).toBe(0);
+  });
+
+  it('validation is not enough on its own: always matching the first candidate is still harmful', async () => {
+    const naive = fakeModel(({ candidates }) => ({
+      action: 'manual_match',
+      expected_payment_id: candidates.candidates[0]?.expected_payment_id ?? null,
+      rationale: 'first candidate',
+    }));
+    const decided = await runModel(naive);
+    const result = scoreDesk(toCases(decided));
+
+    // Validation rejects most answers (wrong amount, settled order, nothing offered), which then
+    // become needs_human. An answer that passes every check can still name the wrong order: all
+    // ambiguous lines and every unknown order whose amount an unrelated order shares.
+    expect(decided.filter((d) => !d.decision.valid)).toHaveLength(104);
+    expect(result.rows.filter((r) => r.harmful > 0).map((r) => [r.fault, r.harmful])).toEqual([
+      ['ambiguous', 18],
+      ['unknown_order_shared_amount', 13],
+      ['all', 31],
+    ]);
+  });
+
+  const live = process.env.RUN_LLM_EVAL === '1' && !!process.env.OPENAI_API_KEY;
+
+  // Costs money: only on request. LLM_EVAL_LIMIT picks a fixed subset across all faults (the
+  // cheap tier); LLM_EVAL_MAX_USD stops the run before the next call once reached.
+  it.skipIf(!live)(
+    'LLM desk on the same exceptions, compared with the rules (live, opt-in)',
+    async () => {
+      const effort = (process.env.DESK_REASONING_EFFORT ?? 'low') as 'none' | 'low' | 'medium';
+      const model = new OpenAiDeskModel({
+        apiKey: process.env.OPENAI_API_KEY!,
+        model: process.env.DESK_MODEL ?? 'gpt-6-luna',
+        reasoningEffort: effort,
+      });
+      const limit = Number(process.env.LLM_EVAL_LIMIT ?? exceptions.length);
+      const items = stratify(
+        exceptions.map((e) => ({ ...e, fault: e.line.fault })),
+        limit,
+      );
+      const budget = new SpendLimit(Number(process.env.LLM_EVAL_MAX_USD ?? '0.50'));
+
+      const decided: Decided[] = [];
+      let skippedForBudget = 0;
+      const queue = [...items];
+      const worker = async () => {
+        for (let e = queue.shift(); e; e = queue.shift()) {
+          if (budget.exhausted) {
+            skippedForBudget++;
+            continue;
+          }
+          const decision = await proposeWithModel(model, e.candidates);
+          budget.add(decision.costUsd);
+          decided.push({ line: e.line, candidates: e.candidates, decision });
+        }
+      };
+      await Promise.all(Array.from({ length: 4 }, worker));
+
+      const scored = new Set(decided.map((d) => d.candidates.exception.id));
+      const rules = scoreDesk(
+        items
+          .filter((e) => scored.has(e.candidates.exception.id))
+          .map(({ line, candidates }) => {
+            const proposal = proposeByRules(candidates);
+            return {
+              fault: line.fault,
+              best: line.best,
+              proposed: {
+                action: proposal.action,
+                orderRef: orderRefOf(candidates, proposal.expected_payment_id),
+              },
+            };
+          }),
+      );
+      const latencies = decided.map((d) => d.decision.latencyMs);
+      const report = formatComparisonReport(
+        rules,
+        scoreDesk(toCases(decided)),
+        {
+          model: model.name,
+          reasoningEffort: effort,
+          promptVersion: PROMPT_VERSION,
+          calls: decided.reduce((n, d) => n + d.decision.attempts, 0),
+          repaired: decided.filter((d) => d.decision.valid && d.decision.attempts > 1).length,
+          rejected: decided.filter((d) => !d.decision.valid).length,
+          costUsd: budget.spent,
+          latencyP50Ms: percentile(latencies, 50),
+          latencyP95Ms: percentile(latencies, 95),
+          skippedForBudget,
+        },
+        { seed: SEED, lines: LINES },
+      );
+      await writeFile(`eval/reports/desk-llm-${model.name}.md`, report);
+      expect(decided.length).toBeGreaterThan(0);
+    },
+    30 * 60_000,
+  );
 });
