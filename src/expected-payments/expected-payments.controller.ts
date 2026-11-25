@@ -37,8 +37,13 @@ const CSV_MAX_ROWS = 5000;
 const CSV_COLUMNS = ['order_ref', 'counterparty', 'amount', 'currency', 'expected_date'] as const;
 
 /** The checks zod cannot do alone. Returns an error message or the item. */
-function toPayment(i: z.infer<typeof item>, tenant: TenantContext): NewExpectedPayment | string {
-  const amountMinor = parseMoneyMinor(i.amount);
+function toPayment(
+  i: z.infer<typeof item>,
+  tenant: TenantContext,
+  { currencyMarkers = false } = {},
+): NewExpectedPayment | string {
+  // A spreadsheet may write "Rs 1,200"; the API takes plain decimal strings only.
+  const amountMinor = parseMoneyMinor(i.amount, currencyMarkers ? i.currency : undefined);
   if (amountMinor === null || amountMinor <= 0n) return 'amount must be a positive decimal string';
   if (i.currency !== tenant.currency) return `currency must be ${tenant.currency} (single-currency tenant)`;
   return {
@@ -99,17 +104,21 @@ export class ExpectedPaymentsController {
     const lines: number[] = [];
     const errors: string[] = [];
     try {
-      for await (const { record, line } of readCsv(Readable.from(file.buffer), {
+      for await (const row of readCsv(Readable.from(file.buffer), {
         source: 'expected payments',
         columns: CSV_COLUMNS,
-        headerLine: 1,
       })) {
         if (items.length + errors.length === CSV_MAX_ROWS) {
           throw new BadRequestException(`more than ${CSV_MAX_ROWS} rows; split the file`);
         }
-        const parsed = item.safeParse(record);
+        const { line } = row;
+        if (row.kind === 'malformed') {
+          errors.push(`line ${line}: ${row.details}`);
+          continue;
+        }
+        const parsed = item.safeParse(row.fields);
         const result = parsed.success
-          ? toPayment(parsed.data, tenant)
+          ? toPayment(parsed.data, tenant, { currencyMarkers: true })
           : parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
         if (typeof result === 'string') {
           errors.push(`line ${line}: ${result}`);

@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 import { sha256 } from '../../core/hash.js';
 import { parseMoneyMinor } from '../../core/money.js';
+import { HEADER_SEARCH_LINES } from './csv.js';
 import { parseIsoDate } from './dates.js';
 import { FileFormatError, type ParseResult, type RowError } from './types.js';
 import { checkZipLimits } from './zip-limits.js';
@@ -35,17 +36,38 @@ export async function* parseCourierB(path: string): AsyncGenerator<ParseResult> 
   const sheet = workbook.getWorksheet(SHEET);
   if (!sheet) throw new FileFormatError(`courier_b: sheet "${SHEET}" not found`);
 
-  const header = rowCells(sheet.getRow(1));
-  const missing = COLUMNS.filter((c) => !header.includes(c));
-  if (missing.length > 0) throw new FileFormatError(`courier_b: missing columns: ${missing.join(', ')}`);
+  // The header is the first of the first rows with every column, ignoring case and spacing.
+  let headerRow = 0;
+  let position: number[] = [];
+  let closest: readonly string[] = COLUMNS;
+  for (let number = 1; number <= Math.min(sheet.rowCount, HEADER_SEARCH_LINES) && !headerRow; number++) {
+    const names = rowCells(sheet.getRow(number)).map(normalize);
+    const found = COLUMNS.map((c) => names.indexOf(normalize(c)));
+    const missing = COLUMNS.filter((_, i) => found[i] === -1);
+    if (missing.length > 0 && missing.length < closest.length) closest = missing;
+    if (missing.length === 0) {
+      const twice = COLUMNS.find((c, i) => names.indexOf(normalize(c), found[i] + 1) !== -1);
+      if (twice) throw new FileFormatError(`courier_b: column "${twice}" appears twice in the header`);
+      headerRow = number;
+      position = found;
+    }
+  }
+  if (!headerRow) {
+    throw new FileFormatError(
+      `courier_b: missing columns: ${closest.join(', ')} (no header row among the first ${HEADER_SEARCH_LINES})`,
+    );
+  }
 
-  for (let number = 2; number <= sheet.rowCount; number++) {
+  for (let number = headerRow + 1; number <= sheet.rowCount; number++) {
     const cells = rowCells(sheet.getRow(number));
     if (cells.every((c) => c === '')) continue;
-    const record = Object.fromEntries(COLUMNS.map((c) => [c, cells[header.indexOf(c)] ?? '']));
+    // Keyed by the canonical names, as before, so a re-upload keeps every row's hash.
+    const record = Object.fromEntries(COLUMNS.map((c, i) => [c, cells[position[i]] ?? '']));
     yield toResult(record, number);
   }
 }
+
+const normalize = (name: string) => name.replace(/\s+/g, ' ').trim().toLowerCase();
 
 function rowCells(row: ExcelJS.Row): string[] {
   return (row.values as ExcelJS.CellValue[]).slice(1).map(cellText);
@@ -67,9 +89,9 @@ function toResult(record: Record<string, string>, rowNumber: number): ParseResul
     return fail('invalid_field', `Status: "${record.Status}"`);
   }
 
-  const gross = parseMoneyMinor(record['Collected Amount']);
-  const fee = parseMoneyMinor(record['Service Fee']);
-  const net = parseMoneyMinor(record['Payout Amount']);
+  const gross = parseMoneyMinor(record['Collected Amount'], 'PKR');
+  const fee = parseMoneyMinor(record['Service Fee'], 'PKR');
+  const net = parseMoneyMinor(record['Payout Amount'], 'PKR');
   if (gross === null || gross < 0n) {
     return fail('invalid_amount', `Collected Amount: "${record['Collected Amount']}"`);
   }
@@ -79,6 +101,14 @@ function toResult(record: Record<string, string>, rowNumber: number): ParseResul
     return fail(
       'arithmetic_mismatch',
       `Payout Amount ${net} != Collected ${gross} - Service Fee ${fee} (minor units)`,
+    );
+  }
+
+  // A delivered parcel pays out; only a returned one may cost more than it collected (RTO).
+  if (status === 'delivered' && net < 0n) {
+    return fail(
+      'invalid_amount',
+      `Service Fee ${record['Service Fee']} exceeds Collected Amount on a delivered parcel`,
     );
   }
 
