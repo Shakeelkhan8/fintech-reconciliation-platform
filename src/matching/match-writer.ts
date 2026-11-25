@@ -143,12 +143,33 @@ export class MatchWriter {
   }
 
   /**
-   * A DB constraint allows one unresolved exception per (type, line), so re-runs never
-   * duplicate it. Returns the new exception's id, or null when one was already open.
+   * Opens an exception and moves the line into 'exception', out of the matcher's reach. A DB
+   * constraint allows one unresolved exception per (type, line), so re-runs never duplicate it.
+   * Returns the new exception's id, or null when one was already open.
    */
   async openException(
     tx: Tx,
     tenant: TenantRef,
+    lineId: string,
+    type: ExceptionType,
+    paymentId: string | null,
+    details: Record<string, unknown>,
+    actor: { name: string; apiKeyId: string | null } = { name: SYSTEM_ACTOR, apiKeyId: null },
+  ): Promise<string | null> {
+    const id = await this.recordException(tx, tenant, lineId, type, paymentId, details, actor);
+    await tx.$executeRaw`
+      UPDATE external_transactions SET status = 'exception'
+      WHERE tenant_id = ${tenant.id}::uuid AND id = ${lineId}::uuid`;
+    return id;
+  }
+
+  /**
+   * The exception, its audit event and its outbox event, without touching the line: for an
+   * exception about a line that may already be matched and posted (a changed duplicate of it).
+   */
+  async recordException(
+    tx: Tx,
+    tenant: Pick<TenantRef, 'id'>,
     lineId: string,
     type: ExceptionType,
     paymentId: string | null,
@@ -176,9 +197,6 @@ export class MatchWriter {
         details,
       });
     }
-    await tx.$executeRaw`
-      UPDATE external_transactions SET status = 'exception'
-      WHERE tenant_id = ${tenant.id}::uuid AND id = ${lineId}::uuid`;
     return created?.id ?? null;
   }
 }

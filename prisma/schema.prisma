@@ -57,6 +57,7 @@ enum ExceptionType {
   unsupported_line
   returned_order
   match_reversed
+  conflicting_duplicate
 
   @@map("exception_type")
 }

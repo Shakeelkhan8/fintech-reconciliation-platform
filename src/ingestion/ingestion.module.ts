@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { MulterModule } from '@nestjs/platform-express';
 import { loadConfig } from '../core/config.js';
+import { MatchWriterModule } from '../matching/match-writer.js';
 import { MatchTriggerModule } from '../matching/matching.module.js';
 import { IngestionController } from './ingestion.controller.js';
 import { uploadTmpDir } from './ingestion.paths.js';
@@ -30,7 +31,7 @@ export class IngestionApiModule {}
 
 /** Worker side: consumes the ingestion queue. */
 @Module({
-  imports: [ingestionQueue(), MatchTriggerModule],
+  imports: [ingestionQueue(), MatchTriggerModule, MatchWriterModule],
   providers: [IngestionRunner, IngestionProcessor],
   exports: [IngestionRunner],
 })

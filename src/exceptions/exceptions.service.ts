@@ -104,6 +104,12 @@ export class ExceptionsService {
       throw new ConflictException(`exception is already resolved as ${exc.resolution}`);
     }
 
+    if (exc.type === 'conflicting_duplicate' && input.resolution !== 'dismiss') {
+      throw new UnprocessableEntityException(
+        'a changed duplicate can only be dismissed: the stored version is kept, and a wrong match is undone with unmatch',
+      );
+    }
+
     let paymentId = exc.expected_payment_id;
     const eventDetails: Record<string, unknown> = {
       resolution: input.resolution,
@@ -112,7 +118,8 @@ export class ExceptionsService {
     };
 
     if (input.resolution === 'dismiss') {
-      if (exc.external_transaction_id) {
+      // A changed duplicate is about the stored line, which may be matched and posted: leave it.
+      if (exc.external_transaction_id && exc.type !== 'conflicting_duplicate') {
         await tx.$executeRaw`
           UPDATE external_transactions SET status = 'dismissed'
           WHERE tenant_id = ${tenant.id}::uuid AND id = ${exc.external_transaction_id}::uuid
