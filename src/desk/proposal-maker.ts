@@ -3,7 +3,7 @@ import { APP_CONFIG, type AppConfig } from '../core/config.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { CandidateFinder, type ExceptionCandidates } from './candidates.js';
 import { DESK_MODEL } from './desk.queue.js';
-import { ModelError, type DeskModel } from './openai.js';
+import { ModelError, type DeskModel } from './llm.js';
 import { NO_USAGE, type Usage } from './pricing.js';
 import { PROMPT_VERSION } from './prompt.js';
 import { proposeWithModel } from './proposer.js';

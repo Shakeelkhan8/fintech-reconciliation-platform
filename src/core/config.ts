@@ -1,4 +1,88 @@
 import { z } from 'zod';
+import type { LlmConfig, WireApi } from '../desk/llm.js';
+import { parsePrice, PRICES } from '../desk/pricing.js';
+
+/** Empty means unset, so Compose can pass a variable through when it is not defined. */
+const optional = z
+  .string()
+  .optional()
+  .transform((v) => v || undefined);
+
+/**
+ * Exception desk: the rules by default. Any model works through one of two wire formats; the
+ * presets only fill in defaults, and every one can be overridden. The daily cap (about PKR 3,000
+ * a month at the default) applies to model calls; past it the desk falls back to the rules.
+ */
+const deskShape = {
+  DESK_PROVIDER: z.enum(['rules', 'openai', 'groq', 'custom']).default('rules'),
+  DESK_API_KEY: optional,
+  DESK_MODEL: optional,
+  DESK_BASE_URL: optional.pipe(z.url({ protocol: /^https?$/ }).optional()),
+  DESK_API: optional.pipe(z.enum(['responses', 'chat_completions']).optional()),
+  // USD per 1M tokens, "input,cached_input,output". Required for a model without a known price.
+  DESK_PRICE_PER_M: optional,
+  DESK_REASONING_EFFORT: z.enum(['none', 'low', 'medium', 'high', 'omit']).default('low'),
+  DESK_DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(0.35),
+};
+
+const PRESETS: Record<
+  'openai' | 'groq',
+  { baseUrl: string; api: WireApi; model: string; sendStoreFalse: boolean }
+> = {
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    api: 'responses',
+    model: 'gpt-6-luna',
+    sendStoreFalse: true,
+  },
+  // Responses API in beta at Groq; `store` is unsupported there (console.groq.com/docs/responses-api).
+  groq: {
+    baseUrl: 'https://api.groq.com/openai/v1',
+    api: 'responses',
+    model: 'openai/gpt-oss-120b',
+    sendStoreFalse: false,
+  },
+};
+
+type DeskEnv = z.infer<z.ZodObject<typeof deskShape>>;
+
+/** The model the desk calls, or null for the rules. Every problem is reported, none guessed. */
+function resolveDesk(env: DeskEnv, ctx: z.RefinementCtx): LlmConfig | null {
+  if (env.DESK_PROVIDER === 'rules') return null;
+  const preset = env.DESK_PROVIDER === 'custom' ? undefined : PRESETS[env.DESK_PROVIDER];
+  const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+
+  const baseUrl = env.DESK_BASE_URL ?? preset?.baseUrl;
+  const api = env.DESK_API ?? preset?.api;
+  const model = env.DESK_MODEL ?? preset?.model;
+  if (!baseUrl) issue('DESK_BASE_URL', 'DESK_PROVIDER=custom needs DESK_BASE_URL');
+  if (!api) issue('DESK_API', 'DESK_PROVIDER=custom needs DESK_API (responses or chat_completions)');
+  if (!model) issue('DESK_MODEL', 'DESK_PROVIDER=custom needs DESK_MODEL');
+  // A local server may need no key; a hosted preset always does.
+  if (preset && !env.DESK_API_KEY)
+    issue('DESK_API_KEY', `DESK_PROVIDER=${env.DESK_PROVIDER} needs DESK_API_KEY`);
+
+  let price = model ? PRICES[model] : undefined;
+  if (env.DESK_PRICE_PER_M) {
+    price = parsePrice(env.DESK_PRICE_PER_M) ?? undefined;
+    if (!price) issue('DESK_PRICE_PER_M', 'expected "input,cached_input,output" in USD per 1M tokens');
+  } else if (model && !price) {
+    issue('DESK_PRICE_PER_M', `no known price for ${model}; set DESK_PRICE_PER_M (0,0,0 for a free tier)`);
+  }
+
+  if (!baseUrl || !api || !model || !price) return null;
+  return {
+    api,
+    baseUrl,
+    apiKey: env.DESK_API_KEY,
+    model,
+    price,
+    reasoningEffort: env.DESK_REASONING_EFFORT,
+    sendStoreFalse: preset?.sendStoreFalse ?? false,
+  };
+}
+
+const deskSchema = z.object(deskShape).transform((env, ctx) => ({ ...env, desk: resolveDesk(env, ctx) }));
 
 const schema = z
   .object({
@@ -16,22 +100,9 @@ const schema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((value) => value === 'true'),
-    // Exception desk: the rules by default; openai needs a key. The daily cap (about PKR 3,000
-    // a month at the default) applies to model calls; past it the desk falls back to the rules.
-    DESK_PROVIDER: z.enum(['rules', 'openai']).default('rules'),
-    // Empty means unset, so Compose can pass the variable through when it is not defined.
-    OPENAI_API_KEY: z
-      .string()
-      .optional()
-      .transform((v) => v || undefined),
-    DESK_MODEL: z.string().min(1).default('gpt-6-luna'),
-    DESK_REASONING_EFFORT: z.enum(['none', 'low', 'medium', 'high']).default('low'),
-    DESK_DAILY_BUDGET_USD: z.coerce.number().nonnegative().default(0.35),
+    ...deskShape,
   })
-  .refine((c) => c.DESK_PROVIDER !== 'openai' || c.OPENAI_API_KEY, {
-    message: 'DESK_PROVIDER=openai needs OPENAI_API_KEY',
-    path: ['OPENAI_API_KEY'],
-  });
+  .transform((env, ctx) => ({ ...env, desk: resolveDesk(env, ctx) }));
 
 export type AppConfig = z.infer<typeof schema>;
 
@@ -44,6 +115,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error(`Invalid environment: ${z.prettifyError(parsed.error)}`);
   }
   return parsed.data;
+}
+
+/** Only the desk's settings, for tools that run without the rest of the app (the live eval). */
+export function loadDeskConfig(env: NodeJS.ProcessEnv = process.env): LlmConfig | null {
+  const parsed = deskSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid environment: ${z.prettifyError(parsed.error)}`);
+  }
+  return parsed.data.desk;
 }
 
 export function redisConnection(url: string) {

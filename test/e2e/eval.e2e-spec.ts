@@ -3,8 +3,9 @@ import { DEFAULT_MIX, generateScenario, toCourierACsv, type Line } from '../../s
 import request from 'supertest';
 import type { ExceptionCandidates } from '../../src/desk/candidates.js';
 import { proposeByRules } from '../../src/desk/rules.js';
-import { OpenAiDeskModel, type DeskModel } from '../../src/desk/openai.js';
-import { SpendLimit } from '../../src/desk/pricing.js';
+import { loadDeskConfig } from '../../src/core/config.js';
+import { LlmDeskModel, ModelError, withRetries, type DeskModel } from '../../src/desk/llm.js';
+import { PRICES, SpendLimit } from '../../src/desk/pricing.js';
 import { PROMPT_VERSION } from '../../src/desk/prompt.js';
 import { proposeWithModel, type DeskDecision } from '../../src/desk/proposer.js';
 import {
@@ -206,6 +207,7 @@ describe('exception desk on the same scenario', () => {
   /** A model whose answer is computed from the labelled exception, at no cost. */
   const fakeModel = (answer: (e: { line: Line; candidates: ExceptionCandidates }) => object): DeskModel => ({
     name: 'gpt-6-luna',
+    price: PRICES['gpt-6-luna'],
     propose: async (input) => {
       const e = exceptions.find((x) => x.candidates.exception.id === input.exception.id)!;
       return {
@@ -279,19 +281,18 @@ describe('exception desk on the same scenario', () => {
     ]);
   });
 
-  const live = process.env.RUN_LLM_EVAL === '1' && !!process.env.OPENAI_API_KEY;
+  const live = process.env.RUN_LLM_EVAL === '1' && (process.env.DESK_PROVIDER ?? 'rules') !== 'rules';
 
-  // Costs money: only on request. LLM_EVAL_LIMIT picks a fixed subset across all faults (the
-  // cheap tier); LLM_EVAL_MAX_USD stops the run before the next call once reached.
+  // Costs money on a paid tier: only on request. LLM_EVAL_LIMIT picks a fixed subset across all
+  // faults (the cheap tier); LLM_EVAL_MAX_USD stops the run before the next call once reached. Rate
+  // limits are waited out; a spent daily quota stops the run and the report says how many were left.
   it.skipIf(!live)(
     'LLM desk on the same exceptions, compared with the rules (live, opt-in)',
     async () => {
-      const effort = (process.env.DESK_REASONING_EFFORT ?? 'low') as 'none' | 'low' | 'medium';
-      const model = new OpenAiDeskModel({
-        apiKey: process.env.OPENAI_API_KEY!,
-        model: process.env.DESK_MODEL ?? 'gpt-6-luna',
-        reasoningEffort: effort,
-      });
+      const config = loadDeskConfig();
+      if (!config) throw new Error('DESK_PROVIDER is rules');
+      const model = withRetries(new LlmDeskModel(config));
+      const effort = config.reasoningEffort;
       const limit = Number(process.env.LLM_EVAL_LIMIT ?? exceptions.length);
       const items = stratify(
         exceptions.map((e) => ({ ...e, fault: e.line.fault })),
@@ -300,20 +301,29 @@ describe('exception desk on the same scenario', () => {
       const budget = new SpendLimit(Number(process.env.LLM_EVAL_MAX_USD ?? '0.50'));
 
       const decided: Decided[] = [];
-      let skippedForBudget = 0;
+      let stopReason: string | null = null;
       const queue = [...items];
       const worker = async () => {
-        for (let e = queue.shift(); e; e = queue.shift()) {
+        while (!stopReason) {
+          const e = queue.shift();
+          if (!e) return;
           if (budget.exhausted) {
-            skippedForBudget++;
-            continue;
+            stopReason = `spend limit $${budget.maxUsd} reached`;
+            queue.unshift(e);
+            return;
           }
-          const decision = await proposeWithModel(model, e.candidates);
-          budget.add(decision.costUsd);
-          decided.push({ line: e.line, candidates: e.candidates, decision });
+          try {
+            const decision = await proposeWithModel(model, e.candidates);
+            budget.add(decision.costUsd);
+            decided.push({ line: e.line, candidates: e.candidates, decision });
+          } catch (err) {
+            if (!(err instanceof ModelError)) throw err;
+            stopReason = `provider: ${err.message.slice(0, 160)}`;
+            queue.unshift(e);
+          }
         }
       };
-      await Promise.all(Array.from({ length: 4 }, worker));
+      await Promise.all(Array.from({ length: Number(process.env.LLM_EVAL_CONCURRENCY ?? '1') }, worker));
 
       const scored = new Set(decided.map((d) => d.candidates.exception.id));
       const rules = scoreDesk(
@@ -345,11 +355,12 @@ describe('exception desk on the same scenario', () => {
           costUsd: budget.spent,
           latencyP50Ms: percentile(latencies, 50),
           latencyP95Ms: percentile(latencies, 95),
-          skippedForBudget,
+          skipped: queue.length,
+          stopReason,
         },
         { seed: SEED, lines: LINES },
       );
-      await writeFile(`eval/reports/desk-llm-${model.name}.md`, report);
+      await writeFile(`eval/reports/desk-llm-${model.name.replace(/[^\w.-]+/g, '-')}.md`, report);
       expect(decided.length).toBeGreaterThan(0);
     },
     30 * 60_000,

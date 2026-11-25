@@ -25,11 +25,13 @@ and posts every match to an append-only double-entry ledger.
   cannot see another tenant's data, and the API refuses to start as a role that would bypass RLS.
 - Exception desk: candidate retrieval (trigram reference similarity or the exact amount, ranked by
   strength of evidence), a rules-only desk, and an LLM desk that proposes one action from a closed
-  list through OpenAI structured outputs. Every model answer is validated against what the resolve
+  list through structured outputs, from any model: OpenAI, Groq, or any OpenAI-compatible endpoint
+  (Gemini, Ollama, OpenRouter) over the Responses or Chat Completions format. Every model answer is validated against what the resolve
   flow could execute; anything invalid becomes "needs a person". Proposals wait in a review queue;
   accepting one runs the normal resolve flow, audited under the reviewer's name. The worker uses the
-  rules unless `DESK_PROVIDER=openai` and a key are set, and falls back to them on provider errors
-  or once the daily model budget (`DESK_DAILY_BUDGET_USD`) is spent.
+  rules unless `DESK_PROVIDER` names a model, and falls back to them on provider errors or once the
+  daily model budget (`DESK_DAILY_BUDGET_USD`) is spent. A model without a known price must be given
+  one (`DESK_PRICE_PER_M`, zero for a free tier), or the app refuses to start.
 - JSON logs: every line inside a request carries `request_id` and `tenant_id`, every line inside a job
   carries `job_id`, and both carry `trace_id` when the trace was recorded. Responses return `x-request-id`.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
@@ -129,18 +131,19 @@ shared by unrelated orders):
   sends 32 to a person (transposed references, and messy references whose amount another order shares)
   (`eval/reports/desk-rules-baseline.md`). That is the baseline an LLM desk has to beat.
 
-### The LLM desk (costs money, opt-in)
+### The LLM desk (opt-in; costs money on a paid tier)
 
-Add `OPENAI_API_KEY` and `RUN_LLM_EVAL=1` to `.env` (see `.env.example` for the model, reasoning effort,
-spend limit and subset size), then:
+Set the `DESK_*` variables for a model and `RUN_LLM_EVAL=1` in `.env` (`.env.example` has Groq's free
+tier, OpenAI, Gemini and Ollama, plus the spend limit, subset size and concurrency), then:
 
 ```bash
 npm run eval:llm
 ```
 
 It runs the same scenario and writes `eval/reports/desk-llm-<model>.md`: harmful actions, decisions,
-cost and latency, side by side with the rules. It stops before the next call once `LLM_EVAL_MAX_USD` is
-spent. Without a key, the same command runs the free checks only: a model that knows the labels must pass
+cost and latency, side by side with the rules. Rate limits are waited out (the provider's `Retry-After`);
+the run stops early, and the report says how many exceptions were left, once `LLM_EVAL_MAX_USD` is spent
+or a daily quota runs out. Without a key, the same command runs the free checks only: a model that knows the labels must pass
 validation for all 133 decidable exceptions, and a model that always picks the first candidate is
 rejected 104 times yet still harmful 31 times, which is why proposals go to a person.
 

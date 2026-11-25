@@ -63,9 +63,15 @@ services:
     environment:
       <<: *env
       OTEL_SERVICE_NAME: recon-worker
-      # The exception desk: rules unless DESK_PROVIDER=openai and a key are set.
+      # The exception desk: the rules unless DESK_PROVIDER names a model (see .env.example).
       DESK_PROVIDER: ${DESK_PROVIDER:-rules}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      DESK_API_KEY: ${DESK_API_KEY:-}
+      DESK_MODEL: ${DESK_MODEL:-}
+      DESK_BASE_URL: ${DESK_BASE_URL:-}
+      DESK_API: ${DESK_API:-}
+      DESK_PRICE_PER_M: ${DESK_PRICE_PER_M:-}
+      DESK_REASONING_EFFORT: ${DESK_REASONING_EFFORT:-low}
+      DESK_DAILY_BUDGET_USD: ${DESK_DAILY_BUDGET_USD:-0.35}
     volumes: ['uploads:/data/uploads']
     depends_on:
       migrate: { condition: service_completed_successfully }
