@@ -6,6 +6,7 @@ import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { MatchTrigger } from '../matching/match-trigger.service.js';
 import {
+  backlogPriority,
   INGESTION_QUEUE,
   ingestJobId,
   STUCK_AFTER_MINUTES,
@@ -53,15 +54,21 @@ export class IngestionProcessor extends WorkerHost implements OnModuleInit {
    * job still exists (waiting, active or retrying), and a re-run of a file is safe anyway.
    */
   private async requeueStuck(): Promise<void> {
-    const stuck = await this.prisma.$queryRaw<{ id: string }[]>`
-      SELECT id FROM ingestion_files
+    // Each tenant's stuck files in order, so a tenant with many doesn't go ahead of the others.
+    const stuck = await this.prisma.$queryRaw<{ id: string; rank: number }[]>`
+      SELECT id, (row_number() OVER (PARTITION BY tenant_id ORDER BY updated_at))::int AS rank
+      FROM ingestion_files
       WHERE status IN ('received', 'parsing')
         AND updated_at < now() - make_interval(mins => ${STUCK_AFTER_MINUTES}::int)
       ORDER BY updated_at
       LIMIT 1000`;
     if (stuck.length === 0) return;
     await this.queue.addBulk(
-      stuck.map(({ id }) => ({ name: 'ingest', data: { fileId: id }, opts: { jobId: ingestJobId(id) } })),
+      stuck.map(({ id, rank }) => ({
+        name: 'ingest',
+        data: { fileId: id },
+        opts: { jobId: ingestJobId(id), priority: backlogPriority(rank) },
+      })),
     );
     this.logger.warn({ msg: 're-enqueued stuck ingestion files', count: stuck.length });
   }

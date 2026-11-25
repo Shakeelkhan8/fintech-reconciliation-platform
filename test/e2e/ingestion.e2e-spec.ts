@@ -418,6 +418,8 @@ describe('at-least-once safety of the ingest job', () => {
 
     expect((await waitForStatus(t.app, auth, lost)).status).toBe('parsed');
     const queue = t.worker.get<Queue>(getQueueToken(INGESTION_QUEUE));
+    // Prioritized like an upload: a job without a priority would jump every tenant's queue.
+    expect((await queue.getJob(ingestJobId(lost)))?.opts.priority).toBe(1);
     expect(await queue.getJob(ingestJobId(recent))).toBeUndefined();
     expect(await queue.getJob(ingestJobId(failed))).toBeUndefined();
     expect((await t.prisma.ingestionFile.findUniqueOrThrow({ where: { id: recent } })).status).toBe(
