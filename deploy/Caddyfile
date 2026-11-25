@@ -1,0 +1,8 @@
+{$DOMAIN} {
+	encode gzip
+	# Uploads are capped at 20 MB by the API; refuse larger bodies here first.
+	request_body {
+		max_size 21MB
+	}
+	reverse_proxy api:3000
+}
