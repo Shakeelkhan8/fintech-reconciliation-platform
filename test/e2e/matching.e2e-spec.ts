@@ -61,7 +61,10 @@ describe('expected payments API', () => {
 
     const conflicting = await http.expected([expected('ORD-NEW', '5.00'), expected('ORD-1', '999.00')]);
     expect(conflicting.status).toBe(409);
-    expect(conflicting.body.conflicts).toEqual([{ counterparty: 'courier_a', order_ref: 'ORD-1' }]);
+    expect(conflicting.body.error).toMatchObject({
+      code: 'conflict',
+      details: { conflicts: [{ counterparty: 'courier_a', order_ref: 'ORD-1' }] },
+    });
 
     // ORD-NEW was rolled back with the rest of the batch; the ledger saw one posting only.
     expect(await t.prisma.expectedPayment.count({ where: { tenantId } })).toBe(1);

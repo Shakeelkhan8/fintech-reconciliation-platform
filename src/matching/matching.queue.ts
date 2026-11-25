@@ -4,7 +4,7 @@ export const MATCHING_QUEUE = 'matching';
 
 export type MatchJobData = { kind: 'tenant'; tenantId: string } | { kind: 'sweep' };
 
-// One pending job per tenant. Finished jobs are removed so the id can be reused; the sweep catches anything lost.
+// The deduplication id of a tenant's match run (see MatchTrigger). The sweep catches anything lost.
 export const matchJobId = (tenantId: string): string => `match-${tenantId}`;
 
 export const SWEEP_SCHEDULER_ID = 'match-sweep';

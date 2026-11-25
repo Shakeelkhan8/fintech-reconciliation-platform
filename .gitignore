@@ -8,3 +8,4 @@ src/generated/
 uploads/
 .env
 *.tsbuildinfo
+load/reports/*.json

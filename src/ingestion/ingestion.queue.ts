@@ -19,6 +19,14 @@ export const STUCK_AFTER_MINUTES = 5;
 /** BullMQ forbids ':' in custom ids; the id makes enqueueing the same file a no-op. */
 export const ingestJobId = (fileId: string): string => `ingest-${fileId}`;
 
+/**
+ * Fairness across tenants: a file's priority is how many files its tenant already has queued
+ * (1 is first). One tenant's burst of uploads then can't hold another tenant's single file back.
+ * Every file job needs one: BullMQ runs jobs without a priority before all prioritized ones.
+ */
+export const backlogPriority = (queuedForTenant: number): number =>
+  Math.min(Math.max(Math.trunc(queuedForTenant), 1), 2_097_152); // BullMQ's highest priority number
+
 export const ingestionQueue = () =>
   BullModule.registerQueue({
     name: INGESTION_QUEUE,

@@ -7,7 +7,7 @@ import { APP_CONFIG, type AppConfig } from '../core/config.js';
 import { sha256File } from '../core/hash.js';
 import { PrismaService } from '../core/prisma.service.js';
 import type { IngestionSource, IngestionStatus } from '../generated/prisma/enums.js';
-import { INGESTION_QUEUE, ingestJobId, type IngestJobData } from './ingestion.queue.js';
+import { backlogPriority, INGESTION_QUEUE, ingestJobId, type IngestJobData } from './ingestion.queue.js';
 import { storedFilePath } from './ingestion.paths.js';
 
 export interface RegisterResult {
@@ -55,7 +55,7 @@ export class IngestionService implements OnModuleInit {
     });
 
     // Also re-enqueues a duplicate still waiting, in case the first enqueue was lost; the job id makes it a no-op otherwise.
-    if (result.status === 'received') await this.enqueue(result.id);
+    if (result.status === 'received') await this.enqueue(tenantId, result.id);
     return result;
   }
 
@@ -88,8 +88,19 @@ export class IngestionService implements OnModuleInit {
     return file;
   }
 
-  private async enqueue(fileId: string): Promise<void> {
-    await this.queue.add('ingest', { fileId }, { jobId: ingestJobId(fileId) });
+  private async enqueue(tenantId: string, fileId: string): Promise<void> {
+    const [{ queued }] = await this.prisma.forTenant(
+      tenantId,
+      (tx) =>
+        tx.$queryRaw<{ queued: number }[]>`
+        SELECT count(*)::int AS queued FROM ingestion_files
+        WHERE tenant_id = ${tenantId}::uuid AND status IN ('received', 'parsing')`,
+    );
+    await this.queue.add(
+      'ingest',
+      { fileId },
+      { jobId: ingestJobId(fileId), priority: backlogPriority(queued) },
+    );
   }
 
   /** link() fails with EEXIST instead of overwriting, so concurrent uploads can't race. */

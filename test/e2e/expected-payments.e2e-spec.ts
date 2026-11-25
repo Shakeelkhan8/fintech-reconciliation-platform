@@ -77,14 +77,17 @@ describe('expected payments from CSV', () => {
       'ORD-5,courier_a,10,PKR,05/11/2026',
     ]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('4 invalid row(s); nothing was stored');
-    expect(res.body.errors.map((e: string) => e.split(':')[0])).toEqual([
+    expect(res.body.error).toMatchObject({
+      code: 'bad_request',
+      message: '4 invalid row(s); nothing was stored',
+    });
+    expect(res.body.error.details.errors.map((e: string) => e.split(':')[0])).toEqual([
       'line 3',
       'line 4',
       'line 5',
       'line 6',
     ]);
-    expect(res.body.errors[2]).toContain('currency must be PKR');
+    expect(res.body.error.details.errors[2]).toContain('currency must be PKR');
     expect(await s.count()).toBe(0);
   });
 
@@ -95,7 +98,7 @@ describe('expected payments from CSV', () => {
       'ord-1 ,courier_a,90.00,PKR,2026-11-05',
     ]);
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('line 3 repeats courier_a order ORD-1 from line 2');
+    expect(res.body.error.message).toBe('line 3 repeats courier_a order ORD-1 from line 2');
 
     const item = {
       order_ref: 'ORD-9',
@@ -108,7 +111,7 @@ describe('expected payments from CSV', () => {
       { ...item, amount: '2.00' },
     ]);
     expect(json.status).toBe(400);
-    expect(json.body.message).toBe('items[1] repeats courier_a order ORD-9 from items[0]');
+    expect(json.body.error.message).toBe('items[1] repeats courier_a order ORD-9 from items[0]');
     expect(await s.count()).toBe(0);
   });
 
@@ -116,7 +119,7 @@ describe('expected payments from CSV', () => {
     const s = await tenant();
     const missing = await s.csv('order_ref,counterparty,amount,currency\nORD-1,courier_a,1,PKR\n');
     expect(missing.status).toBe(400);
-    expect(missing.body.message).toContain('missing columns: expected_date');
+    expect(missing.body.error.message).toContain('missing columns: expected_date');
     expect((await s.csv([])).status).toBe(400);
 
     const noFile = await request(t.app.getHttpServer())
@@ -127,7 +130,7 @@ describe('expected payments from CSV', () => {
     const tooMany = Array.from({ length: 5001 }, (_, i) => `ORD-${i},courier_a,1.00,PKR,2026-11-05`);
     const big = await s.csv(tooMany);
     expect(big.status).toBe(400);
-    expect(big.body.message).toBe('more than 5000 rows; split the file');
+    expect(big.body.error.message).toBe('more than 5000 rows; split the file');
     expect(await s.count()).toBe(0);
   });
 

@@ -22,8 +22,16 @@ async function scenario(t: TestApp, orders: object[], lines: ExternalSeed[]) {
   const lineIds = await seedExternal(t.prisma, tenant.tenantId, lines);
   await t.matcher.runTenant(tenant.tenantId);
   const server = () => request(t.app.getHttpServer());
-  const exceptionOf = async (lineId: string) =>
-    (await t.prisma.reconException.findFirstOrThrow({ where: { externalTransactionId: lineId } })).id;
+  // With workers running, the worker's own match job (triggered by the orders) may hold the line
+  // while the run above skips it; so wait for the exception to be committed, whoever opens it.
+  const exceptionOf = async (lineId: string) => {
+    for (const deadline = Date.now() + 10_000; ;) {
+      const found = await t.prisma.reconException.findFirst({ where: { externalTransactionId: lineId } });
+      if (found) return found.id;
+      if (Date.now() > deadline) throw new Error(`no exception for line ${lineId}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  };
   const proposalOf = async (lineId: string) => {
     const exceptionId = await exceptionOf(lineId);
     expect(await t.desk.propose(tenant.tenantId, exceptionId)).toBe('created');

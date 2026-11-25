@@ -5,7 +5,7 @@ import { inJobContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { MatchTrigger } from './match-trigger.service.js';
-import { MatchRunner } from './match.runner.js';
+import { MAX_ROWS_PER_RUN, MatchRunner } from './match.runner.js';
 import { MATCHING_QUEUE, SWEEP_EVERY_MS, SWEEP_SCHEDULER_ID, type MatchJobData } from './matching.queue.js';
 
 @Processor(MATCHING_QUEUE, { concurrency: 4 })
@@ -45,6 +45,9 @@ export class MatchProcessor extends WorkerHost implements OnModuleInit {
       if (Object.values(counts).some((n) => n > 0)) {
         this.logger.log({ msg: 'match run', tenant_id: data.tenantId, trace_id: jobTraceId(job), ...counts });
       }
+      // Stopped at the limit with rows likely left: continue now, not at the next sweep.
+      const handled = Object.values(counts).reduce((a, b) => a + b, 0);
+      if (handled >= MAX_ROWS_PER_RUN) await this.trigger.trigger(data.tenantId);
     });
   }
 }

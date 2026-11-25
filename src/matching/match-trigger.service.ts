@@ -9,6 +9,12 @@ export class MatchTrigger {
   constructor(@InjectQueue(MATCHING_QUEUE) private readonly queue: Queue<MatchJobData>) {}
 
   async trigger(tenantId: string): Promise<void> {
-    await this.queue.add('tenant', { kind: 'tenant', tenantId }, { jobId: matchJobId(tenantId) });
+    // At most one waiting and one active run per tenant. A trigger while a run is active queues
+    // one follow-up run: that run may already have passed the rows this trigger is about.
+    await this.queue.add(
+      'tenant',
+      { kind: 'tenant', tenantId },
+      { deduplication: { id: matchJobId(tenantId), keepLastIfActive: true } },
+    );
   }
 }

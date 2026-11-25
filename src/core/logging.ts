@@ -15,6 +15,12 @@ export interface LogContext {
 
 export const logContext = new AsyncLocalStorage<LogContext>();
 
+/** Only a recorded trace: an unsampled id would point at nothing in the backend. */
+export function currentTraceId(): string | undefined {
+  const span = trace.getActiveSpan()?.spanContext();
+  return span && span.traceFlags & TraceFlags.SAMPLED ? span.traceId : undefined;
+}
+
 export function createLogger(destination?: DestinationStream): Logger {
   return pino(
     {
@@ -23,10 +29,8 @@ export function createLogger(destination?: DestinationStream): Logger {
       timestamp: pino.stdTimeFunctions.isoTime,
       formatters: { level: (label) => ({ level: label }) },
       mixin() {
-        // Only a recorded trace: an unsampled id would point at nothing in the backend.
-        const span = trace.getActiveSpan()?.spanContext();
-        const traced = span && span.traceFlags & TraceFlags.SAMPLED ? { trace_id: span.traceId } : {};
-        return { ...logContext.getStore(), ...traced };
+        const traceId = currentTraceId();
+        return { ...logContext.getStore(), ...(traceId && { trace_id: traceId }) };
       },
     },
     destination ?? pino.destination({ dest: 1, sync: true }),
