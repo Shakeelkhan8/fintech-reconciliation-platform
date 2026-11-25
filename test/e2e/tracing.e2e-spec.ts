@@ -155,4 +155,22 @@ describe('tracing', () => {
     expect(requestTraces.size).toBeGreaterThan(0);
     expect(all.filter((s) => !requestTraces.has(s.spanContext().traceId)).map((s) => s.name)).toEqual([]);
   });
+
+  it('names the trace in an error response, so a report from the caller leads to it', async () => {
+    const tenant = await createTenant(t.prisma);
+    const res = await request(t.app.getHttpServer())
+      .post('/v1/exceptions/00000000-0000-4000-8000-000000000000/assign')
+      .set('Authorization', tenant.auth)
+      .send({ assignee: 'ops', actor: 'ops' });
+    expect(res.status).toBe(404);
+    const traceId = res.body.error.trace_id as string;
+    expect(traceId).toMatch(/^[0-9a-f]{32}$/);
+    await until(
+      () =>
+        spans
+          .getFinishedSpans()
+          .some((s) => isRoot(s) && s.kind === SpanKind.SERVER && s.spanContext().traceId === traceId),
+      'the request span of that trace',
+    );
+  });
 });

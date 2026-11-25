@@ -263,7 +263,10 @@ describe('upload + ingest courier_a', () => {
         actor: ACTOR,
       });
       expect(match.status).toBe(422);
-      expect(match.body.message).toMatch(/can only be dismissed/);
+      expect(match.body.error).toMatchObject({
+        code: 'unprocessable',
+        message: expect.stringMatching(/can only be dismissed/),
+      });
 
       const dismiss = await resolve(tenant.auth, exc.id, {
         resolution: 'dismiss',
@@ -435,6 +438,34 @@ describe('at-least-once safety of the ingest job', () => {
       rowsDuplicate: 0,
       rowsRejected: 0,
     });
+  });
+});
+
+describe('error responses', () => {
+  const http = () => request(t.app.getHttpServer());
+
+  it('use one shape everywhere, with the request id the caller sent', async () => {
+    const res = await http().get('/v1/exceptions').set('x-request-id', 'req-err-1');
+    expect(res.status).toBe(401);
+    expect(res.body).toEqual({
+      error: { code: 'unauthorized', message: expect.any(String), request_id: 'req-err-1' },
+    });
+    expect(res.headers['x-request-id']).toBe('req-err-1');
+  });
+
+  it('cover failures outside the controllers: a malformed JSON body and an unknown route', async () => {
+    const { auth } = await createTenant(t.prisma);
+    const malformed = await http()
+      .post('/v1/expected-payments')
+      .set('Authorization', auth)
+      .set('content-type', 'application/json')
+      .send('{"items": [');
+    expect(malformed.status).toBe(400);
+    expect(malformed.body.error).toMatchObject({ code: 'bad_request', request_id: expect.any(String) });
+
+    const unknown = await http().get('/v1/nothing-here').set('Authorization', auth);
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.error).toMatchObject({ code: 'not_found' });
   });
 });
 
