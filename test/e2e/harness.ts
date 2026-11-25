@@ -36,6 +36,9 @@ class RunnersOnlyModule {}
 
 export const MAX_UPLOAD_BYTES = 64 * 1024;
 
+/** One key per test run; tests seal seeded endpoint secrets with it. */
+export const WEBHOOK_SECRET_KEY = randomBytes(32).toString('base64');
+
 /**
  * The API and the worker side (queue consumers, or just the runners) in one process, against
  * the Testcontainers Postgres and Redis. Like in production, the API connects as recon_api and
@@ -52,6 +55,7 @@ export async function startApp({
     UPLOAD_DIR: uploadDir,
     MAX_UPLOAD_BYTES: String(MAX_UPLOAD_BYTES),
     WEBHOOK_ALLOW_PRIVATE_URLS: 'true', // the test receiver listens on localhost
+    WEBHOOK_SECRET_KEY,
   });
 
   const apiRef = await Test.createTestingModule({

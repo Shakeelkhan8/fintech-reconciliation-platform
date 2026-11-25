@@ -401,8 +401,8 @@ model WebhookEndpoint {
   id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId   String   @map("tenant_id") @db.Uuid
   url        String
-  /// Needed in plain form to sign deliveries.
-  secret     String
+  /// AES-256-GCM under WEBHOOK_SECRET_KEY (src/webhooks/secret-box.ts); decrypted only to sign.
+  secretEncrypted String @map("secret_encrypted")
   /// Empty means every event type.
   eventTypes String[] @map("event_types")
   active     Boolean  @default(true)
