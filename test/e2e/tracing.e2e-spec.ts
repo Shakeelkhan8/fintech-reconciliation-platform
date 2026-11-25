@@ -74,7 +74,10 @@ describe('tracing', () => {
 
     // Match jobs are one per tenant: let this request's run finish so the upload starts its own.
     const matching = t.worker.get<Queue>(getQueueToken(MATCHING_QUEUE));
-    await until(async () => !(await matching.getJob(matchJobId(tenant.tenantId))), 'the first match run');
+    await until(
+      async () => !(await matching.getDeduplicationJobId(matchJobId(tenant.tenantId))),
+      'the first match run',
+    );
 
     const res = await upload(
       t.app,

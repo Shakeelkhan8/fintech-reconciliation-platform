@@ -11,7 +11,8 @@ import { splitReferences } from './references.js';
 export const MATCH_WINDOW_DAYS = 14;
 export const UNMATCHED_GRACE_HOURS = 72;
 export const RETRY_AFTER_MINUTES = 15;
-const MAX_ROWS_PER_RUN = 5_000;
+/** A run stops here and queues the next, so one tenant's backlog can't hold a worker slot for long. */
+export const MAX_ROWS_PER_RUN = 5_000;
 
 export type Outcome = 'matched' | 'exception' | 'deferred' | 'posted';
 
