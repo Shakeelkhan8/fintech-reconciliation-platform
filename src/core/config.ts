@@ -95,6 +95,12 @@ const schema = z
       .int()
       .positive()
       .default(20 * 1024 * 1024),
+    // Encrypts webhook signing secrets at rest: 32 random bytes, base64 (openssl rand -base64 32).
+    WEBHOOK_SECRET_KEY: z
+      .string()
+      .refine((v) => /^[A-Za-z0-9+/]+={0,2}$/.test(v) && Buffer.from(v, 'base64').length === 32, {
+        message: 'must be 32 bytes, base64 (openssl rand -base64 32)',
+      }),
     // Lets webhooks reach localhost and private networks. Only for local development and tests.
     WEBHOOK_ALLOW_PRIVATE_URLS: z
       .enum(['true', 'false'])

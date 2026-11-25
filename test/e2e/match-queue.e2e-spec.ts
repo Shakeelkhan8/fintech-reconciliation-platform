@@ -49,9 +49,11 @@ describe('match triggers', () => {
     const inside = new Promise<void>((r) => (entered = r));
     const held = new Promise<void>((r) => (release = r));
     let calls = 0;
+    // Counted when a run starts: a run can commit the match before it returns.
     vi.spyOn(runner, 'runTenant').mockImplementation(async (tenantId) => {
+      const call = tenantId === tenant.tenantId ? ++calls : 0;
       const result = await runTenant(tenantId);
-      if (tenantId === tenant.tenantId && ++calls === 1) {
+      if (call === 1) {
         entered();
         await held;
       }

@@ -50,8 +50,9 @@ What this does not do yet, on purpose or for lack of time:
 - **Matches can be reversed, returned-parcel (RTO) charges cannot.**
 - **Size limits:** uploads up to 20 MB; `courier_b` xlsx files are read in memory behind a zip-bomb guard
   (1,000 entries, 50 MB unzipped); expected payments up to 1,000 JSON items or 5,000 CSV rows per request.
+- **Webhook secrets are encrypted under one app key** (`WEBHOOK_SECRET_KEY`); there is no key rotation
+  yet, and losing the key means re-registering every endpoint.
 - **Access control is API keys per tenant.** No user accounts, roles or rate limiting.
-- **Webhook signing secrets are stored in plain text** in the database.
 - **Row-level security covers the API only.** The worker connects as the table owner, because matching
   and the outbox relay work across tenants; there, isolation rests on the application's tenant filters.
 - **Traces start only at requests.** Work started by timers (the matcher sweep, the outbox relay) is

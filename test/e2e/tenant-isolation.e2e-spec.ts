@@ -1,6 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../src/core/prisma.service.js';
 import { newSecret } from '../../src/webhooks/delivery.js';
-import { createTenant, seedExternal, startApp, type TestApp } from './harness.js';
+import { endpointSecretContext, SecretBox } from '../../src/webhooks/secret-box.js';
+import { createTenant, seedExternal, startApp, WEBHOOK_SECRET_KEY, type TestApp } from './harness.js';
+
+const box = new SecretBox(WEBHOOK_SECRET_KEY);
 
 // Row-level security is the second line of tenant isolation. These tests query the way a
 // buggy API path would, with no tenant filter, and check that Postgres still keeps tenants apart.
@@ -33,8 +37,15 @@ async function tenantWithData(name: string) {
   const exception = await t.prisma.reconException.create({
     data: { tenantId, type: 'unmatched_remittance', externalTransactionId: lineId, details: {} },
   });
+  const endpointId = randomUUID();
   await t.prisma.webhookEndpoint.create({
-    data: { tenantId, url: 'https://example.com/hook', secret: newSecret(), eventTypes: [] },
+    data: {
+      id: endpointId,
+      tenantId,
+      url: 'https://example.com/hook',
+      secretEncrypted: box.seal(newSecret(), endpointSecretContext(tenantId, endpointId)),
+      eventTypes: [],
+    },
   });
   return { tenantId, lineId, paymentId: payment.id, exceptionId: exception.id };
 }
@@ -95,7 +106,12 @@ describe('row-level security', () => {
     await expect(
       apiDb.forTenant(a.tenantId, (tx) =>
         tx.webhookEndpoint.create({
-          data: { tenantId: b.tenantId, url: 'https://example.com/x', secret: newSecret(), eventTypes: [] },
+          data: {
+            tenantId: b.tenantId,
+            url: 'https://example.com/x',
+            secretEncrypted: box.seal(newSecret(), 'x'),
+            eventTypes: [],
+          },
         }),
       ),
     ).rejects.toThrow(/row-level security/);
