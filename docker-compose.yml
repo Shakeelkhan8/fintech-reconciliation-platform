@@ -37,6 +37,8 @@ services:
       DATABASE_URL: postgresql://recon:recon@postgres:5432/recon
       REDIS_URL: redis://redis:6379
       UPLOAD_DIR: /data/uploads
+      # Required; put it in .env (openssl rand -base64 32). Losing it loses every webhook secret.
+      WEBHOOK_SECRET_KEY: ${WEBHOOK_SECRET_KEY:?set WEBHOOK_SECRET_KEY in .env (openssl rand -base64 32)}
       # Tracing is off unless this is set, e.g. to http://jaeger:4318 with --profile tracing.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     depends_on:

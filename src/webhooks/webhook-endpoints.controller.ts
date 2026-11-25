@@ -11,6 +11,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { z } from 'zod';
 import { ApiKeyGuard, CurrentTenant, type TenantContext } from '../auth/api-key.guard.js';
@@ -18,6 +19,7 @@ import { APP_CONFIG, type AppConfig } from '../core/config.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { isPrivateAddress, newSecret } from './delivery.js';
 import { EVENT_TYPES } from './outbox.js';
+import { endpointSecretContext, SecretBox } from './secret-box.js';
 
 const createBody = z.object({
   url: z.url().max(2048),
@@ -27,10 +29,14 @@ const createBody = z.object({
 @Controller('v1/webhook-endpoints')
 @UseGuards(ApiKeyGuard)
 export class WebhookEndpointsController {
+  private readonly box: SecretBox;
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-  ) {}
+  ) {
+    this.box = new SecretBox(config.WEBHOOK_SECRET_KEY);
+  }
 
   /** The secret is returned only here; deliveries are signed with it. */
   @Post()
@@ -48,17 +54,21 @@ export class WebhookEndpointsController {
       throw new BadRequestException('webhook url must be a public address');
     }
 
+    // The id is made here because the ciphertext is bound to it.
+    const id = randomUUID();
+    const secret = newSecret();
     const endpoint = await this.prisma.forTenant(tenant.id, (tx) =>
       tx.webhookEndpoint.create({
         data: {
+          id,
           tenantId: tenant.id,
           url: url.toString(),
-          secret: newSecret(),
+          secretEncrypted: this.box.seal(secret, endpointSecretContext(tenant.id, id)),
           eventTypes: [...new Set(parsed.data.event_types)],
         },
       }),
     );
-    return { id: endpoint.id, url: endpoint.url, event_types: endpoint.eventTypes, secret: endpoint.secret };
+    return { id: endpoint.id, url: endpoint.url, event_types: endpoint.eventTypes, secret };
   }
 
   @Get()

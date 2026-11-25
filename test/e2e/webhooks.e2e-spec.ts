@@ -4,8 +4,10 @@ import { Queue } from 'bullmq';
 import request from 'supertest';
 import { inject } from 'vitest';
 import { redisConnection } from '../../src/core/config.js';
-import { sign } from '../../src/webhooks/delivery.js';
-import { api, createTenant, seedExternal, startApp, type TestApp } from './harness.js';
+import { newSecret, sign } from '../../src/webhooks/delivery.js';
+import { sealLegacySecrets } from '../../src/webhooks/legacy-secrets.js';
+import { endpointSecretContext, SecretBox } from '../../src/webhooks/secret-box.js';
+import { api, createTenant, seedExternal, startApp, WEBHOOK_SECRET_KEY, type TestApp } from './harness.js';
 
 interface Received {
   path: string;
@@ -212,3 +214,95 @@ describe('webhooks', () => {
     expect(JSON.stringify(res.body)).not.toContain('whsec_');
   });
 });
+
+describe('webhook secrets at rest', () => {
+  const box = new SecretBox(WEBHOOK_SECRET_KEY);
+
+  it('stores only a value sealed for that endpoint, never the secret itself', async () => {
+    const s = await tenantWithEndpoint();
+    const row = await t.prisma.webhookEndpoint.findUniqueOrThrow({ where: { id: s.endpoint.id } });
+
+    expect(row.secretEncrypted).not.toContain(s.endpoint.secret.replace(/^whsec_/, ''));
+    expect(SecretBox.isSealed(row.secretEncrypted)).toBe(true);
+    expect(box.open(row.secretEncrypted, endpointSecretContext(s.tenantId, s.endpoint.id))).toBe(
+      s.endpoint.secret,
+    );
+  });
+
+  it('the database refuses a plain secret', async () => {
+    const { tenantId } = await createTenant(t.prisma);
+    await expect(
+      t.prisma.webhookEndpoint.create({
+        data: { tenantId, url: 'https://example.com/hook', secretEncrypted: newSecret(), eventTypes: [] },
+      }),
+    ).rejects.toThrow(/webhook_endpoints_secret_sealed/);
+  });
+
+  it('a sealed value copied onto another endpoint signs nothing: the delivery fails for good', async () => {
+    const a = await tenantWithEndpoint();
+    const b = await tenantWithEndpoint();
+    const stolen = await t.prisma.webhookEndpoint.findUniqueOrThrow({ where: { id: a.endpoint.id } });
+    await t.prisma.webhookEndpoint.update({
+      where: { id: b.endpoint.id },
+      data: { secretEncrypted: stolen.secretEncrypted },
+    });
+    const [{ event_id }] = await t.prisma.$queryRaw<{ event_id: string }[]>`
+      INSERT INTO outbox_events (tenant_id, type, payload)
+      VALUES (${b.tenantId}::uuid, 'exception.opened', '{"marker": "b"}'::jsonb)
+      RETURNING event_id::text`;
+
+    const queue = new Queue('webhooks', { connection: redisConnection(inject('redisUrl')) });
+    try {
+      const failed = await waitForAsync(async () => {
+        const job = await queue.getJob(`deliver-${event_id}-${b.endpoint.id}`);
+        return job && (await job.isFailed()) ? job : undefined;
+      }, 'the delivery to fail');
+      expect(failed.failedReason).toMatch(/secret cannot be decrypted/);
+      expect(failed.attemptsMade).toBe(1); // not retried
+    } finally {
+      await queue.close();
+    }
+    expect(b.deliveries()).toHaveLength(0);
+  });
+
+  it('encrypts secrets stored before encryption at rest, once', async () => {
+    const { tenantId } = await createTenant(t.prisma);
+    const plain = [newSecret(), newSecret()];
+    const rollback = new Error('rollback');
+    // Inside one transaction that is rolled back: plain rows need the guard dropped first.
+    await expect(
+      t.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`ALTER TABLE webhook_endpoints DROP CONSTRAINT webhook_endpoints_secret_sealed`;
+        const ids = [];
+        for (const secret of plain) {
+          const row = await tx.webhookEndpoint.create({
+            data: { tenantId, url: 'https://example.com/hook', secretEncrypted: secret, eventTypes: [] },
+          });
+          ids.push(row.id);
+        }
+
+        expect(await sealLegacySecrets(tx, box)).toBe(2);
+        expect(await sealLegacySecrets(tx, box)).toBe(0);
+        for (const [i, id] of ids.entries()) {
+          const row = await tx.webhookEndpoint.findUniqueOrThrow({ where: { id } });
+          expect(box.open(row.secretEncrypted, endpointSecretContext(tenantId, id))).toBe(plain[i]);
+        }
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  });
+});
+
+async function waitForAsync<T>(
+  check: () => Promise<T | undefined>,
+  what: string,
+  timeoutMs = 20_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
