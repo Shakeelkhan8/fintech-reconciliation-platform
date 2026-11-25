@@ -25,6 +25,7 @@ const query = z.object({
       'unsupported_line',
       'returned_order',
       'match_reversed',
+      'conflicting_duplicate',
     ])
     .optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),

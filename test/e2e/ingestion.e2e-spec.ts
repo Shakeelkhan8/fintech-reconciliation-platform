@@ -5,7 +5,9 @@ import type { Job, Queue } from 'bullmq';
 import request from 'supertest';
 import { sha256 } from '../../src/core/hash.js';
 import { storedFilePath } from '../../src/ingestion/ingestion.paths.js';
+import { DeskProcessor } from '../../src/desk/desk.processor.js';
 import { IngestionProcessor } from '../../src/ingestion/ingestion.processor.js';
+import { IngestionRunner } from '../../src/ingestion/ingestion.runner.js';
 import { INGESTION_QUEUE, ingestJobId, type IngestJobData } from '../../src/ingestion/ingestion.queue.js';
 import {
   api,
@@ -175,6 +177,159 @@ describe('upload + ingest courier_a', () => {
       select: { grossMinor: true },
     });
     expect(stored).toEqual([{ grossMinor: 10000n }]);
+  });
+
+  describe('a changed duplicate of a matched and posted line', () => {
+    const ACTOR = 'ops@example.com';
+
+    async function matchedThenChanged() {
+      const tenant = await createTenant(t.prisma);
+      const http = api(t.app, tenant.auth);
+      const expected = await http.expected([
+        {
+          order_ref: 'ORD-1',
+          counterparty: 'courier_a',
+          amount: '100.00',
+          currency: 'PKR',
+          expected_date: '2026-11-01',
+        },
+      ]);
+      expect(expected.status).toBe(200);
+      const original = await upload(
+        t.app,
+        tenant.auth,
+        courierA(['CPR-7,TRK-1,ORD-1,100,10,0,90,01/11/2026,02/11/2026']),
+      );
+      await waitForStatus(t.app, tenant.auth, original.body.id);
+      const line = await waitForLine(tenant.tenantId, 'matched');
+      const entriesBefore = await t.prisma.ledgerEntry.count({ where: { tenantId: tenant.tenantId } });
+
+      const changed = await upload(
+        t.app,
+        tenant.auth,
+        courierA(['CPR-7,TRK-1,ORD-1,150,10,0,140,01/11/2026,02/11/2026'], 'resent'),
+      );
+      await waitForStatus(t.app, tenant.auth, changed.body.id);
+      const list = await http.exceptions('?type=conflicting_duplicate');
+      expect(list.status).toBe(200);
+      expect(list.body.items).toHaveLength(1);
+      return { tenant, line, entriesBefore, fileId: changed.body.id as string, exc: list.body.items[0] };
+    }
+
+    async function waitForLine(tenantId: string, status: string) {
+      for (const deadline = Date.now() + 15_000; Date.now() < deadline;) {
+        const line = await t.prisma.externalTransaction.findFirst({ where: { tenantId } });
+        if (line?.status === status) return line;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`line never reached ${status}`);
+    }
+
+    const resolve = (auth: string, id: string, body: object) =>
+      request(t.app.getHttpServer())
+        .post(`/v1/exceptions/${id}/resolve`)
+        .set('Authorization', auth)
+        .send(body);
+
+    it('opens an exception in the queue showing both versions, and leaves the line and the ledger alone', async () => {
+      const { tenant, line, entriesBefore, fileId, exc } = await matchedThenChanged();
+
+      expect(exc).toMatchObject({
+        type: 'conflicting_duplicate',
+        status: 'open',
+        externalTransactionId: line.id,
+        details: {
+          file_id: fileId,
+          row_number: 4,
+          stored: { gross: '100.00', net: '90.00', reference: 'ORD-1' },
+          received: { gross: '150.00', net: '140.00', reference: 'ORD-1' },
+        },
+      });
+      const after = await t.prisma.externalTransaction.findUniqueOrThrow({ where: { id: line.id } });
+      expect(after).toMatchObject({ status: 'matched', grossMinor: 10000n });
+      expect(await t.prisma.ledgerEntry.count({ where: { tenantId: tenant.tenantId } })).toBe(entriesBefore);
+      const opened = await t.prisma.outboxEvent.count({
+        where: { tenantId: tenant.tenantId, type: 'exception.opened' },
+      });
+      expect(opened).toBe(1);
+    });
+
+    it('can only be dismissed, which keeps the matched line as it is', async () => {
+      const { tenant, line, exc } = await matchedThenChanged();
+
+      const match = await resolve(tenant.auth, exc.id, {
+        resolution: 'manual_match',
+        expected_payment_id: exc.id,
+        actor: ACTOR,
+      });
+      expect(match.status).toBe(422);
+      expect(match.body.message).toMatch(/can only be dismissed/);
+
+      const dismiss = await resolve(tenant.auth, exc.id, {
+        resolution: 'dismiss',
+        note: 'courier confirmed the first statement',
+        actor: ACTOR,
+      });
+      expect(dismiss.status).toBe(200);
+      expect(dismiss.body).toMatchObject({ status: 'resolved', resolution: 'dismiss' });
+      const after = await t.prisma.externalTransaction.findUniqueOrThrow({ where: { id: line.id } });
+      expect(after.status).toBe('matched');
+    });
+
+    it('dismissing it leaves a line that has its own open exception in that exception', async () => {
+      const tenant = await createTenant(t.prisma);
+      const http = api(t.app, tenant.auth);
+      await http.expected([
+        {
+          order_ref: 'ORD-1',
+          counterparty: 'courier_a',
+          amount: '120.00',
+          currency: 'PKR',
+          expected_date: '2026-11-01',
+        },
+      ]);
+      const original = await upload(
+        t.app,
+        tenant.auth,
+        courierA(['CPR-7,TRK-1,ORD-1,100,10,0,90,01/11/2026,02/11/2026']),
+      );
+      await waitForStatus(t.app, tenant.auth, original.body.id);
+      const line = await waitForLine(tenant.tenantId, 'exception'); // short paid: amount_mismatch
+      const changed = await upload(
+        t.app,
+        tenant.auth,
+        courierA(['CPR-7,TRK-1,ORD-1,150,10,0,140,01/11/2026,02/11/2026'], 'resent'),
+      );
+      await waitForStatus(t.app, tenant.auth, changed.body.id);
+      const [dup] = (await http.exceptions('?type=conflicting_duplicate')).body.items;
+
+      expect(
+        (await resolve(tenant.auth, dup.id, { resolution: 'dismiss', note: 'checked', actor: ACTOR })).status,
+      ).toBe(200);
+      expect((await t.prisma.externalTransaction.findUniqueOrThrow({ where: { id: line.id } })).status).toBe(
+        'exception',
+      );
+      const [short] = (await http.exceptions('?type=amount_mismatch')).body.items;
+      expect(short).toMatchObject({ status: 'open', externalTransactionId: line.id });
+    });
+
+    it('is opened once, even when the ingestion job runs again after it was resolved', async () => {
+      const { tenant, fileId, exc } = await matchedThenChanged();
+      await resolve(tenant.auth, exc.id, { resolution: 'dismiss', note: 'checked', actor: ACTOR });
+
+      await t.prisma.ingestionFile.update({ where: { id: fileId }, data: { status: 'parsing' } });
+      await t.worker.get(IngestionRunner).run(fileId);
+
+      const all = await t.prisma.reconException.findMany({
+        where: { tenantId: tenant.tenantId, type: 'conflicting_duplicate' },
+      });
+      expect(all).toHaveLength(1);
+    });
+
+    it('gets no desk proposal: no desk action applies to it', async () => {
+      const { exc } = await matchedThenChanged();
+      expect(await t.worker.get(DeskProcessor).queueMissing()).not.toContain(exc.id);
+    });
   });
 
   it('a file with a wrong header ends failed without retrying', async () => {

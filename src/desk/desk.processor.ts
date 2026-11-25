@@ -43,6 +43,7 @@ export class DeskProcessor extends WorkerHost implements OnModuleInit {
     const missing = await this.prisma.$queryRaw<{ tenant_id: string; id: string }[]>`
       SELECT x.tenant_id, x.id FROM exceptions x
       WHERE x.status <> 'resolved'
+        AND x.type <> 'conflicting_duplicate' -- no desk action applies; a person decides
         AND NOT EXISTS (
           SELECT 1 FROM desk_proposals p WHERE p.tenant_id = x.tenant_id AND p.exception_id = x.id)
       ORDER BY x.created_at
