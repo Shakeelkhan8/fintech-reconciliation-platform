@@ -1,6 +1,9 @@
-const DMY = /^(\d{2})\/(\d{2})\/(\d{4})$/;
+const DMY = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/;
 
-/** Strict DD/MM/YYYY to ISO "YYYY-MM-DD". Rejects impossible dates such as 31/02/2026. */
+/**
+ * DD/MM/YYYY to ISO "YYYY-MM-DD"; a 1-digit day or month (5/11/2026) is the same date, since the
+ * format fixes the order. Rejects impossible dates such as 31/02/2026, and 2-digit years.
+ */
 export function parseDmy(input: string): string | null {
   const m = DMY.exec(input.trim());
   if (!m) return null;
@@ -13,7 +16,7 @@ export function parseDmy(input: string): string | null {
   ) {
     return null;
   }
-  return `${yyyy}-${mm}-${dd}`;
+  return `${yyyy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`;
 }
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
