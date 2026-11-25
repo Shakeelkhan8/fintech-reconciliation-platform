@@ -22,6 +22,7 @@ export interface RowError {
 
 export type RowErrorReason =
   | 'missing_field'
+  | 'malformed_row'
   | 'invalid_field'
   | 'invalid_amount'
   | 'arithmetic_mismatch'

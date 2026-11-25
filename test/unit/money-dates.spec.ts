@@ -30,10 +30,11 @@ describe('parseMoneyMinor', () => {
 describe('parseDmy', () => {
   it('converts DD/MM/YYYY to ISO', () => {
     expect(parseDmy('05/11/2026')).toBe('2026-11-05');
+    expect(parseDmy('5/1/2026')).toBe('2026-01-05'); // the format fixes the order, so 1 digit is the same date
     expect(parseDmy('29/02/2028')).toBe('2028-02-29');
   });
 
-  it.each(['31/02/2026', '29/02/2026', '00/01/2026', '01/13/2026', '2026-11-05', '5/11/2026', ''])(
+  it.each(['31/02/2026', '29/02/2026', '00/01/2026', '01/13/2026', '2026-11-05', '5/11/26', '5//2026', ''])(
     'rejects %j',
     (input) => {
       expect(parseDmy(input)).toBeNull();

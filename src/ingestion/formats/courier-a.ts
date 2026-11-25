@@ -5,6 +5,8 @@ import { readCsv } from './csv.js';
 import { parseDmy } from './dates.js';
 import type { ParseResult, RowError } from './types.js';
 
+type Column = (typeof COLUMNS)[number];
+
 const COLUMNS = [
   'CPR No',
   'Tracking No',
@@ -17,35 +19,42 @@ const COLUMNS = [
   'Remitted On',
 ] as const;
 
-/** courier_a: CSV with a BOM and two title lines before the header. The TOTAL row is skipped. */
+/** courier_a: CSV with a BOM and title lines before the header, in PKR. The TOTAL row is skipped. */
 export async function* parseCourierA(input: Readable): AsyncGenerator<ParseResult> {
-  for await (const { record, line } of readCsv(input, {
-    source: 'courier_a',
-    columns: COLUMNS,
-    headerLine: 3,
-  })) {
-    if (record['CPR No'].toUpperCase() === 'TOTAL') {
+  for await (const item of readCsv(input, { source: 'courier_a', columns: COLUMNS })) {
+    if (item.kind === 'malformed') {
+      yield {
+        kind: 'error',
+        error: { rowNumber: item.line, reason: 'malformed_row', details: item.details, raw: item.raw },
+      };
+      continue;
+    }
+    if (item.fields['CPR No'].toUpperCase() === 'TOTAL') {
       yield { kind: 'skip' };
       continue;
     }
-    yield toResult(record, line);
+    yield toResult(item.fields, item.record, item.line);
   }
 }
 
-function toResult(record: Record<string, string>, rowNumber: number): ParseResult {
+function toResult(
+  fields: Record<Column, string>,
+  record: Record<string, string>,
+  rowNumber: number,
+): ParseResult {
   const fail = (reason: RowError['reason'], details: string): ParseResult => ({
     kind: 'error',
     error: { rowNumber, reason, details, raw: record },
   });
 
-  const cpr = record['CPR No'];
-  const tracking = record['Tracking No'];
+  const cpr = fields['CPR No'];
+  const tracking = fields['Tracking No'];
   if (!cpr || !tracking) return fail('missing_field', 'CPR No and Tracking No are required');
 
   const amounts = new Map<string, bigint>();
-  for (const column of ['COD Amount', 'Delivery Charges', 'GST', 'Net Payable']) {
-    const value = parseMoneyMinor(record[column]);
-    if (value === null || value < 0n) return fail('invalid_amount', `${column}: "${record[column]}"`);
+  for (const column of ['COD Amount', 'Delivery Charges', 'GST', 'Net Payable'] as const) {
+    const value = parseMoneyMinor(fields[column], 'PKR');
+    if (value === null || value < 0n) return fail('invalid_amount', `${column}: "${fields[column]}"`);
     amounts.set(column, value);
   }
   const gross = amounts.get('COD Amount')!;
@@ -58,11 +67,11 @@ function toResult(record: Record<string, string>, rowNumber: number): ParseResul
     );
   }
 
-  if (parseDmy(record['Delivered On']) === null) {
-    return fail('invalid_date', `Delivered On: "${record['Delivered On']}"`);
+  if (parseDmy(fields['Delivered On']) === null) {
+    return fail('invalid_date', `Delivered On: "${fields['Delivered On']}"`);
   }
-  const valueDate = parseDmy(record['Remitted On']);
-  if (valueDate === null) return fail('invalid_date', `Remitted On: "${record['Remitted On']}"`);
+  const valueDate = parseDmy(fields['Remitted On']);
+  if (valueDate === null) return fail('invalid_date', `Remitted On: "${fields['Remitted On']}"`);
 
   return {
     kind: 'row',
@@ -70,7 +79,7 @@ function toResult(record: Record<string, string>, rowNumber: number): ParseResul
       rowNumber,
       naturalKey: `${cpr}|${tracking}`,
       rowSha256: sha256(JSON.stringify(record)),
-      reference: record['Order Ref'].toUpperCase() || null,
+      reference: fields['Order Ref'].toUpperCase() || null,
       counterparty: 'courier_a',
       grossMinor: gross,
       feeMinor: fee,
