@@ -147,6 +147,13 @@ or a daily quota runs out. Without a key, the same command runs the free checks 
 validation for all 133 decidable exceptions, and a model that always picks the first candidate is
 rejected 104 times yet still harmful 31 times, which is why proposals go to a person.
 
+### Load: one tenant's burst vs another tenant's file
+
+`bash load/run-noisy-neighbour.sh` (Docker; k6 1.4.0) runs tenant B's small uploads alone, then
+while tenant A uploads a burst of large files, in a throwaway Compose project. With 48 files of
+10,000 rows from A, B's worst wait went from **75 s** (first in, first out) to **10 s** after ingestion
+got priority by backlog (`load/reports/noisy-neighbour.md`).
+
 ## Release
 
 CI runs on every push to `main` and on every pull request. To release:
