@@ -6,6 +6,7 @@ import { inJobContext } from '../core/logging.js';
 import { PrismaService } from '../core/prisma.service.js';
 import { jobTraceId } from '../core/tracing.js';
 import { DeliveryError, postJson, sign } from './delivery.js';
+import { endpointSecretContext, SecretBox } from './secret-box.js';
 import {
   deliveryJobId,
   RELAY_EVERY_MS,
@@ -20,6 +21,7 @@ const DELIVERY_TIMEOUT_MS = 5_000;
 @Processor(WEBHOOKS_QUEUE, { concurrency: 5 })
 export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
   private readonly logger = new Logger(WebhooksProcessor.name);
+  private readonly box: SecretBox;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -27,6 +29,7 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
     @InjectQueue(WEBHOOKS_QUEUE) private readonly queue: Queue<WebhookJobData>,
   ) {
     super();
+    this.box = new SecretBox(config.WEBHOOK_SECRET_KEY);
   }
 
   async onModuleInit(): Promise<void> {
@@ -102,11 +105,20 @@ export class WebhooksProcessor extends WorkerHost implements OnModuleInit {
       created_at: event.createdAt.toISOString(),
       data: event.payload,
     });
+    let secret: string;
+    try {
+      secret = this.box.open(endpoint.secretEncrypted, endpointSecretContext(endpoint.tenantId, endpoint.id));
+    } catch (err) {
+      // A wrong key, a value copied from another endpoint, or tampering: retrying can't help.
+      throw new UnrecoverableError(
+        `webhook endpoint ${endpoint.id}: secret cannot be decrypted (${(err as Error).message})`,
+      );
+    }
     const timestamp = Math.floor(Date.now() / 1000);
     const headers = {
       'webhook-id': event.eventId,
       'webhook-timestamp': String(timestamp),
-      'webhook-signature': sign(endpoint.secret, event.eventId, timestamp, body),
+      'webhook-signature': sign(secret, event.eventId, timestamp, body),
     };
 
     let status: number;

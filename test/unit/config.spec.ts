@@ -1,6 +1,11 @@
 import { loadConfig, loadDeskConfig } from '../../src/core/config.js';
 
-const base = { DATABASE_URL: 'postgresql://x', REDIS_URL: 'redis://localhost:6379', UPLOAD_DIR: './u' };
+const base = {
+  DATABASE_URL: 'postgresql://x',
+  REDIS_URL: 'redis://localhost:6379',
+  UPLOAD_DIR: './u',
+  WEBHOOK_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'),
+};
 
 describe('loadConfig: the exception desk', () => {
   it('uses the rules by default, also when the variables are passed through empty', () => {
