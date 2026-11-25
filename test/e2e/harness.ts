@@ -23,6 +23,7 @@ import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-
 import { LedgerApiModule } from '../../src/ledger/ledger.module.js';
 import { MatchWriterModule } from '../../src/matching/match-writer.js';
 import { WebhooksApiModule, WebhooksWorkerModule } from '../../src/webhooks/webhooks.module.js';
+import { HealthModule } from '../../src/core/health.js';
 import { MatchRunner } from '../../src/matching/match.runner.js';
 import { MatchingWorkerModule, MatchReversalApiModule } from '../../src/matching/matching.module.js';
 
@@ -68,6 +69,7 @@ export async function startApp({
       DeskApiModule,
       MatchReversalApiModule,
       WebhooksApiModule,
+      HealthModule,
     ],
   }).compile();
   const app = apiRef.createNestApplication<NestExpressApplication>({ logger: ['error', 'warn'] });
