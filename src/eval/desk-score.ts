@@ -100,8 +100,9 @@ export interface LlmRunStats {
   costUsd: number;
   latencyP50Ms: number;
   latencyP95Ms: number;
-  /** Exceptions left out because the spend limit was reached. */
-  skippedForBudget: number;
+  /** Exceptions left out because the run stopped early, and why it stopped. */
+  skipped: number;
+  stopReason: string | null;
 }
 
 export function percentile(values: number[], p: number): number {
@@ -140,7 +141,7 @@ export function formatComparisonReport(
     `| Answers repaired by one re-ask / rejected | ${stats.repaired} / ${stats.rejected} |`,
     `| Cost | $${stats.costUsd.toFixed(4)} ($${(stats.costUsd / Math.max(1, l.support)).toFixed(5)} per exception) |`,
     `| Latency per exception, p50 / p95 | ${stats.latencyP50Ms} ms / ${stats.latencyP95Ms} ms |`,
-    `| Skipped at the spend limit | ${stats.skippedForBudget} |`,
+    `| Not run (stopped early) | ${stats.skipped}${stats.stopReason ? ` (${stats.stopReason})` : ''} |`,
     '',
     '| Fault | Exceptions | Correct | Harmful | Escalated |',
     '|---|---|---|---|---|',

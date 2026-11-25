@@ -1,8 +1,15 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Candidate, ExceptionCandidates } from '../../src/desk/candidates.js';
-import { ModelError, OpenAiDeskModel, type DeskModel, type ModelCall } from '../../src/desk/openai.js';
-import { costUsd, SpendLimit } from '../../src/desk/pricing.js';
+import {
+  LlmDeskModel,
+  ModelError,
+  withRetries,
+  type DeskModel,
+  type LlmConfig,
+  type ModelCall,
+} from '../../src/desk/llm.js';
+import { costUsd, parsePrice, PRICES, SpendLimit } from '../../src/desk/pricing.js';
 import { proposalSchema } from '../../src/desk/prompt.js';
 import { proposeWithModel } from '../../src/desk/proposer.js';
 import { validateProposal } from '../../src/desk/validate.js';
@@ -111,14 +118,19 @@ describe('proposalSchema', () => {
 describe('costUsd and SpendLimit', () => {
   it('prices uncached input, cached input and output separately', () => {
     // gpt-6-luna: 0.10 in, 0.01 cached, 0.50 out per 1M.
-    const usd = costUsd('gpt-6-luna', { input_tokens: 2000, cached_input_tokens: 1000, output_tokens: 400 });
+    const usd = costUsd(PRICES['gpt-6-luna'], {
+      input_tokens: 2000,
+      cached_input_tokens: 1000,
+      output_tokens: 400,
+    });
     expect(usd).toBeCloseTo((1000 * 0.1 + 1000 * 0.01 + 400 * 0.5) / 1_000_000, 12);
   });
 
-  it('refuses a model without a known price', () => {
-    expect(() =>
-      costUsd('gpt-unknown', { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 }),
-    ).toThrow(/no price known/);
+  it('reads a price override and refuses anything that is not three non-negative numbers', () => {
+    expect(parsePrice('0.15, 0.075 ,0.6')).toEqual({ input: 0.15, cachedInput: 0.075, output: 0.6 });
+    expect(parsePrice('0,0,0')).toEqual({ input: 0, cachedInput: 0, output: 0 });
+    for (const bad of ['', '1,2', '1,2,3,4', '-1,0,0', '1,x,2', '1e3,0,0'])
+      expect(parsePrice(bad)).toBeNull();
   });
 
   it('is exhausted once the limit is reached', () => {
@@ -142,6 +154,7 @@ describe('proposeWithModel', () => {
     const feedback: (string | undefined)[] = [];
     const model: DeskModel = {
       name: 'gpt-6-luna',
+      price: PRICES['gpt-6-luna'],
       propose: async (_input, fb): Promise<ModelCall> => {
         feedback.push(fb);
         const text = texts.shift() ?? null;
@@ -165,7 +178,7 @@ describe('proposeWithModel', () => {
     expect(feedback[0]).toBeUndefined();
     expect(feedback[1]).toContain('differs from ORD-2');
     expect(decision.costUsd).toBeCloseTo(
-      costUsd('gpt-6-luna', { ...usage, input_tokens: 2000, output_tokens: 200 }),
+      costUsd(PRICES['gpt-6-luna'], { ...usage, input_tokens: 2000, output_tokens: 200 }),
       12,
     );
   });
@@ -182,10 +195,10 @@ describe('proposeWithModel', () => {
   });
 });
 
-describe('OpenAiDeskModel against a fake Responses endpoint', () => {
+describe('LlmDeskModel against a fake provider', () => {
   let server: Server;
   let baseUrl: string;
-  let requests: { headers: IncomingMessage['headers']; body: Record<string, unknown> }[];
+  let requests: { path?: string; headers: IncomingMessage['headers']; body: Record<string, unknown> }[];
   let reply: (res: import('node:http').ServerResponse) => void;
 
   beforeAll(async () => {
@@ -193,7 +206,7 @@ describe('OpenAiDeskModel against a fake Responses endpoint', () => {
       let raw = '';
       req.on('data', (c) => (raw += c));
       req.on('end', () => {
-        requests.push({ headers: req.headers, body: JSON.parse(raw) });
+        requests.push({ path: req.url, headers: req.headers, body: JSON.parse(raw) });
         reply(res);
       });
     });
@@ -203,13 +216,17 @@ describe('OpenAiDeskModel against a fake Responses endpoint', () => {
   afterAll(() => server.close());
   beforeEach(() => (requests = []));
 
-  const model = (timeoutMs = 2000) =>
-    new OpenAiDeskModel({
+  const model = (timeoutMs = 2000, overrides: Partial<LlmConfig> = {}) =>
+    new LlmDeskModel({
+      api: 'responses',
+      baseUrl: `${baseUrl}/v1`,
       apiKey: 'sk-test',
       model: 'gpt-6-luna',
+      price: PRICES['gpt-6-luna'],
       reasoningEffort: 'low',
-      baseUrl,
+      sendStoreFalse: true,
       timeoutMs,
+      ...overrides,
     });
   const json = (status: number, body: unknown) => (res: import('node:http').ServerResponse) => {
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -234,6 +251,7 @@ describe('OpenAiDeskModel against a fake Responses endpoint', () => {
       usage: { input_tokens: 1200, cached_input_tokens: 200, output_tokens: 90 },
     });
     const [sent] = requests;
+    expect(sent.path).toBe('/v1/responses');
     expect(sent.headers.authorization).toBe('Bearer sk-test');
     expect(sent.body).toMatchObject({ model: 'gpt-6-luna', store: false, reasoning: { effort: 'low' } });
     expect(sent.body.text).toMatchObject({
@@ -274,5 +292,133 @@ describe('OpenAiDeskModel against a fake Responses endpoint', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ModelError);
     expect(err).toMatchObject({ retryable: true });
+  });
+
+  it('sends no store field, no reasoning and no key when the provider takes none', async () => {
+    reply = json(200, {
+      status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '{}' }] }],
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    await model(2000, { apiKey: undefined, sendStoreFalse: false, reasoningEffort: 'omit' }).propose(input);
+    const [sent] = requests;
+    expect(sent.headers.authorization).toBeUndefined();
+    expect(sent.body).not.toHaveProperty('store');
+    expect(sent.body).not.toHaveProperty('reasoning');
+  });
+
+  it("passes on the provider's Retry-After in seconds with a 429", async () => {
+    reply = (res) => {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2.5' });
+      res.end('{}');
+    };
+    await expect(model().propose(input)).rejects.toMatchObject({ retryable: true, retryAfterMs: 2500 });
+  });
+
+  describe('over Chat Completions', () => {
+    const chat = () => model(2000, { api: 'chat_completions', sendStoreFalse: false });
+
+    it('sends a strict structured-output request and reads text and usage', async () => {
+      reply = json(200, {
+        choices: [{ finish_reason: 'stop', message: { content: '{"action":"needs_human"}' } }],
+        usage: { prompt_tokens: 900, prompt_tokens_details: { cached_tokens: 100 }, completion_tokens: 40 },
+      });
+      const call = await chat().propose(input, 'try again');
+
+      expect(call).toMatchObject({
+        text: '{"action":"needs_human"}',
+        problem: null,
+        usage: { input_tokens: 900, cached_input_tokens: 100, output_tokens: 40 },
+      });
+      const [sent] = requests;
+      expect(sent.path).toBe('/v1/chat/completions');
+      expect(sent.body).toMatchObject({ model: 'gpt-6-luna', reasoning_effort: 'low', max_tokens: 4000 });
+      expect(sent.body).not.toHaveProperty('store');
+      expect(sent.body.response_format).toMatchObject({
+        type: 'json_schema',
+        json_schema: { name: 'desk_proposal', strict: true },
+      });
+      const messages = sent.body.messages as { role: string; content: string }[];
+      expect(messages.map((m) => m.role)).toEqual(['system', 'user']);
+      expect(messages[1].content).toContain('ORD-1');
+      expect(messages[1].content).toContain('try again');
+    });
+
+    it('reports a cut-off answer, a refusal or an empty answer as a problem, with the usage counted', async () => {
+      const usage = { prompt_tokens: 10, completion_tokens: 4000 };
+      reply = json(200, { choices: [{ finish_reason: 'length', message: { content: '{"act' } }], usage });
+      expect(await chat().propose(input)).toMatchObject({
+        text: null,
+        problem: 'response incomplete (length)',
+        usage: { output_tokens: 4000 },
+      });
+      reply = json(200, {
+        choices: [{ finish_reason: 'stop', message: { content: null, refusal: 'no' } }],
+        usage,
+      });
+      expect(await chat().propose(input)).toMatchObject({ text: null, problem: 'refused: no' });
+      reply = json(200, { choices: [], usage });
+      expect(await chat().propose(input)).toMatchObject({ text: null, problem: 'no output text' });
+    });
+  });
+});
+
+describe('withRetries', () => {
+  const input = exception('unmatched_remittance', [candidate('ORD-1')]);
+  const ok: ModelCall = {
+    text: '{}',
+    problem: null,
+    usage: { input_tokens: 1, cached_input_tokens: 0, output_tokens: 1 },
+    latencyMs: 1,
+  };
+
+  /** Throws the scripted errors in turn, then answers. */
+  function flaky(...errors: ModelError[]) {
+    let calls = 0;
+    const model: DeskModel = {
+      name: 'm',
+      price: PRICES['gpt-6-luna'],
+      propose: async () => {
+        calls++;
+        const err = errors.shift();
+        if (err) throw err;
+        return ok;
+      },
+    };
+    return { model, calls: () => calls };
+  }
+
+  it("waits the provider's Retry-After, or backs off exponentially, then answers", async () => {
+    const waits: number[] = [];
+    const { model, calls } = flaky(
+      new ModelError('429', true, 3000),
+      new ModelError('503', true),
+      new ModelError('503', true),
+    );
+    const call = await withRetries(model, { sleep: async (ms) => void waits.push(ms) }).propose(input);
+    expect(call).toBe(ok);
+    expect(calls()).toBe(4);
+    expect(waits).toEqual([3000, 2000, 4000]);
+  });
+
+  it('does not retry a final error, gives up after the tries, and never waits out a spent daily quota', async () => {
+    const sleep = async () => {};
+    const final = flaky(new ModelError('400', false));
+    await expect(withRetries(final.model, { sleep }).propose(input)).rejects.toMatchObject({
+      message: '400',
+    });
+    expect(final.calls()).toBe(1);
+
+    const always = flaky(...Array.from({ length: 9 }, () => new ModelError('503', true)));
+    await expect(withRetries(always.model, { tries: 3, sleep }).propose(input)).rejects.toMatchObject({
+      message: '503',
+    });
+    expect(always.calls()).toBe(3);
+
+    const quota = flaky(new ModelError('429 daily', true, 3_600_000));
+    await expect(withRetries(quota.model, { sleep }).propose(input)).rejects.toMatchObject({
+      message: '429 daily',
+    });
+    expect(quota.calls()).toBe(1);
   });
 });

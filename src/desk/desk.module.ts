@@ -5,7 +5,7 @@ import { CandidateFinder } from './candidates.js';
 import { DeskController } from './desk.controller.js';
 import { DeskProcessor } from './desk.processor.js';
 import { DESK_MODEL, deskQueue } from './desk.queue.js';
-import { OpenAiDeskModel, type DeskModel } from './openai.js';
+import { LlmDeskModel, type DeskModel } from './llm.js';
 import { ProposalMaker } from './proposal-maker.js';
 import { ReviewController } from './review.controller.js';
 import { ReviewService } from './review.service.js';
@@ -21,14 +21,7 @@ export class DeskApiModule {}
 export const deskModelProvider = {
   provide: DESK_MODEL,
   inject: [APP_CONFIG],
-  useFactory: (config: AppConfig): DeskModel | null =>
-    config.DESK_PROVIDER === 'openai'
-      ? new OpenAiDeskModel({
-          apiKey: config.OPENAI_API_KEY!,
-          model: config.DESK_MODEL,
-          reasoningEffort: config.DESK_REASONING_EFFORT,
-        })
-      : null,
+  useFactory: (config: AppConfig): DeskModel | null => (config.desk ? new LlmDeskModel(config.desk) : null),
 };
 
 /** Worker side: makes one proposal per open exception. */

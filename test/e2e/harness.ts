@@ -16,7 +16,7 @@ import { IngestionApiModule, IngestionWorkerModule } from '../../src/ingestion/i
 import { IngestionRunner } from '../../src/ingestion/ingestion.runner.js';
 import { DeskApiModule, DeskRunnerModule, DeskWorkerModule } from '../../src/desk/desk.module.js';
 import { DESK_MODEL } from '../../src/desk/desk.queue.js';
-import type { DeskModel } from '../../src/desk/openai.js';
+import type { DeskModel } from '../../src/desk/llm.js';
 import { ProposalMaker } from '../../src/desk/proposal-maker.js';
 import { ExceptionsApiModule } from '../../src/exceptions/exceptions.module.js';
 import { ExpectedPaymentsApiModule } from '../../src/expected-payments/expected-payments.module.js';

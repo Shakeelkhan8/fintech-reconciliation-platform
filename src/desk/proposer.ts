@@ -1,5 +1,5 @@
 import type { ExceptionCandidates } from './candidates.js';
-import type { DeskModel } from './openai.js';
+import type { DeskModel } from './llm.js';
 import { addUsage, costUsd, NO_USAGE, type Usage } from './pricing.js';
 import type { Proposal } from './rules.js';
 import { validateProposal } from './validate.js';
@@ -42,7 +42,7 @@ export async function proposeWithModel(model: DeskModel, input: ExceptionCandida
           attempts: attempt,
           problems,
           usage,
-          costUsd: costUsd(model.name, usage),
+          costUsd: costUsd(model.price, usage),
           latencyMs,
         };
       }
@@ -62,7 +62,7 @@ export async function proposeWithModel(model: DeskModel, input: ExceptionCandida
     attempts: MAX_ATTEMPTS,
     problems,
     usage,
-    costUsd: costUsd(model.name, usage),
+    costUsd: costUsd(model.price, usage),
     latencyMs,
   };
 }

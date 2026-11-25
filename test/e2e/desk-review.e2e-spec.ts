@@ -1,7 +1,8 @@
 import request from 'supertest';
 import type { ExceptionCandidates } from '../../src/desk/candidates.js';
 import { DeskProcessor } from '../../src/desk/desk.processor.js';
-import { ModelError, type DeskModel, type ModelCall } from '../../src/desk/openai.js';
+import { ModelError, type DeskModel, type ModelCall } from '../../src/desk/llm.js';
+import { PRICES } from '../../src/desk/pricing.js';
 import { api, createTenant, seedExternal, startApp, type ExternalSeed, type TestApp } from './harness.js';
 
 const ACTOR = 'reviewer@merchant.test';
@@ -205,6 +206,7 @@ describe('desk proposals from a model', () => {
   const script: ((input: ExceptionCandidates) => object | Error)[] = [];
   const model: DeskModel = {
     name: 'gpt-6-luna',
+    price: PRICES['gpt-6-luna'],
     propose: async (input): Promise<ModelCall> => {
       const next = script.shift()!(input);
       if (next instanceof Error) throw next;
