@@ -9,3 +9,6 @@ uploads/
 .env
 *.tsbuildinfo
 load/reports/*.json
+deploy/.env.prod
+deploy/.env.smoke
+deploy/.smoke.csv

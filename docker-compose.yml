@@ -13,7 +13,9 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U recon -d recon']
+      # Over TCP: on a new volume the image first runs a socket-only server for the init scripts,
+      # which a socket check would report as ready while it is about to restart.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U recon -d recon']
       interval: 2s
       timeout: 3s
       retries: 30
@@ -32,7 +34,12 @@ services:
 
   migrate:
     build: { context: ., target: build }
-    command: ['npx', 'prisma', 'migrate', 'deploy']
+    # Retried: a database that is still starting refuses connections for a moment. Safe, since
+    # applied migrations are skipped; a broken migration still fails after the last try.
+    command:
+      - sh
+      - -c
+      - for i in 1 2 3 4 5; do npx prisma migrate deploy && exit 0; echo "migrate failed (try $$i), retrying"; sleep 3; done; exit 1
     environment: &env
       DATABASE_URL: postgresql://recon:recon@postgres:5432/recon
       REDIS_URL: redis://redis:6379
@@ -55,6 +62,13 @@ services:
       PORT: '3000'
     ports: ['3000:3000']
     volumes: ['uploads:/data/uploads']
+    # Ready only when the database and Redis answer; Caddy and `up --wait` rely on it.
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/health/ready']
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }

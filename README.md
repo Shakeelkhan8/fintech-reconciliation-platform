@@ -57,7 +57,10 @@ What this does not do yet, on purpose or for lack of time:
   and the outbox relay work across tenants; there, isolation rests on the application's tenant filters.
 - **Traces start only at requests.** Work started by timers (the matcher sweep, the outbox relay) is
   logged but not traced.
-- **Not deployed.** It runs locally with Docker Compose.
+- **Not deployed yet.** It is deploy-ready for one VPS: `deploy/compose.prod.yml` (Caddy HTTPS, only
+  80/443 published, nightly `pg_dump`), `deploy/RUNBOOK.md`, and `deploy/smoke-test.sh`, which runs that
+  stack locally and checks HTTPS, an upload, and that a backup restores. `GET /health/live` and
+  `/health/ready` (database and Redis) need no API key.
 
 ## Run it
 

@@ -14,6 +14,7 @@ import { IngestionApiModule } from './ingestion/ingestion.module.js';
 import { LedgerApiModule } from './ledger/ledger.module.js';
 import { MatchReversalApiModule } from './matching/matching.module.js';
 import { WebhooksApiModule } from './webhooks/webhooks.module.js';
+import { HealthModule } from './core/health.js';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { WebhooksApiModule } from './webhooks/webhooks.module.js';
     DeskApiModule,
     MatchReversalApiModule,
     WebhooksApiModule,
+    HealthModule,
   ],
 })
 export class ApiModule {}
