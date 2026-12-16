@@ -1,10 +1,49 @@
-# fintech-reconciliation-platform
+# Settlement Reconciliation Engine
 
-Settlement reconciliation for marketplaces and logistics platforms, starting with courier cash-on-delivery (COD).
-It ingests courier and payment-processor settlement files idempotently, matches them against expected payments,
-and posts every match to an append-only double-entry ledger.
+[![CI](https://github.com/Shakeelkhan8/fintech-reconciliation-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/Shakeelkhan8/fintech-reconciliation-platform/actions/workflows/ci.yml)
+[![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue)](LICENSE.md)
 
-**Status: v0.1 scope complete; exception desk (v0.2) in progress; not deployed.** Implemented so far:
+Couriers and payment providers send settlement files that rarely line up with what a business expected to be paid. References are missing or mistyped, one payment covers two orders, a returned parcel shows up as a charge. Someone ends up matching it all by hand in a spreadsheet.
+
+This engine takes those files, matches each line against the expected payments, and posts every match to a double-entry ledger. Anything it isn't sure about goes to a review queue instead of being guessed. It starts with cash-on-delivery for marketplaces and logistics platforms.
+
+## Why it's built this way
+
+- **It never guesses.** A line is matched only when the evidence points to exactly one order. Everything else becomes an exception a person can see, assign and resolve, with an audit trail.
+- **Money history is never edited.** The ledger is append-only and zero-sum, enforced by Postgres itself. A wrong match is undone with a reversal entry, not an update.
+- **Retries are safe.** Uploading the same file twice changes nothing. Webhooks are written in the same transaction as the change they describe, then delivered at least once and signed.
+- **One tenant can't see another's data,** even if a query forgets its filter: Postgres row-level security sits under the application's own checks.
+- **An LLM can help, but can't act alone.** For exceptions, a model (any OpenAI-compatible one) proposes one action from a fixed list. A person accepts it, and the model has a daily budget.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    A[Settlement file upload] --> B[API]
+    B --> Q[(Job queue)]
+    Q --> W[Worker: parse and match]
+    W --> L[(Postgres: ledger, exceptions, outbox)]
+    W -->|not sure| X[Exception queue]
+    X --> D[Desk: rules or LLM proposal]
+    D --> P[Person accepts or rejects]
+    P --> L
+    L --> O[Outbox relay] --> H[Signed webhooks]
+```
+
+NestJS, TypeScript, PostgreSQL with Prisma, BullMQ on Redis, OpenTelemetry, Docker Compose.
+
+## Results
+
+On a seeded test set of 400 settlement lines with 12 kinds of injected faults:
+
+- **0 wrong matches.** Half the lines were matched automatically; the rest went to the exception queue.
+- **0 harmful actions** from the rules-only desk, which resolved 101 of the 133 decidable exceptions.
+- When one tenant uploaded a burst of large files, another tenant's worst wait dropped from **75 s to 10 s** after ingestion was prioritised by backlog.
+
+All file formats are synthetic, made up for this project. How to reproduce these numbers is under [Evaluation](#evaluation).
+
+<details>
+<summary><b>Everything it does today</b></summary>
 
 - Idempotent ingestion of three formats: `courier_a` (CSV), `courier_b` (xlsx) and `psp_x` (CSV, card settlements).
 - Expected payments from the API or a CSV upload, all-or-nothing per request.
@@ -37,7 +76,8 @@ and posts every match to an append-only double-entry ledger.
 - OpenTelemetry tracing from the HTTP request through the queue to the worker: one trace covers an
   upload, its ingestion and matching jobs, every SQL statement, and the resulting webhook delivery.
 
-All input formats are **synthetic**, invented for this project.
+
+</details>
 
 ## Limits
 
@@ -177,3 +217,13 @@ The release workflow then:
 4. creates a GitHub release. `0.x` versions are marked as pre-releases.
 
 Deployment to a server is not automated yet. It comes with the VPS in Phase 2.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set it up and what reviews look for. Please report security issues privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[Functional Source License 1.1](LICENSE.md), with Apache 2.0 as the future license.
+
+In plain words: you can read, run, change and learn from this code, use it inside your own company, and contribute back. What you can't do is offer it, or something built from it, as a competing commercial product or service. Two years after each version is released, that version also becomes available under Apache 2.0.
